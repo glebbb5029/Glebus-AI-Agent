@@ -1,0 +1,7 @@
+# Основные зависимости для Glebus AI-Agent (Desktop AI Pet)
+PyQt6>=6.6.0
+openai>=1.30.0
+
+# Поддержка Markdown и подсветки синтаксиса кода в окне чата
+markdown>=3.5.0
+Pygments>=2.17.0
