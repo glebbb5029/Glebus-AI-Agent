@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+env/
+
+# Сборка PyInstaller (.exe)
+build/
+dist/
+*.spec
+
+# Локальные настройки пользователя (содержат API-ключ!)
+config.json
+
+# IDE и системные файлы
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
