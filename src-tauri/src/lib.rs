@@ -43,6 +43,9 @@ struct InstanceState {
     sprite_top: Option<f64>,
     /// Текст из буфера для этого инстанса (ожидание открытия чата).
     pending_clipboard: Option<String>,
+    /// Хитбокс в физических px относительно левого верха окна оверлея: (left, top, right, bottom).
+    /// Используется фоновым потоком hit-test: клики вне этого прямоугольника окно пропускает сквозь.
+    hitbox: Option<(i32, i32, i32, i32)>,
 }
 
 // ---------------------------------------------------------------------------
@@ -1556,6 +1559,162 @@ fn set_sprite_metrics(
     Ok(())
 }
 
+/// Хитбокс текущего спрайта в физических px от левого верха окна оверлея.
+/// Фоновый поток (start_hit_test_watcher) по этому прямоугольнику решает,
+/// пропускать ли клики сквозь окно дальше (SetWindowRgn) или оставить окно активным.
+#[tauri::command]
+fn set_hitbox_metrics(
+    state: tauri::State<'_, AppState>,
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+    instance_id: Option<String>,
+) -> Result<(), String> {
+    let instance_id = resolve_agent_id(instance_id);
+    if right <= left || bottom <= top {
+        return Ok(());
+    }
+    if let Ok(mut map) = state.instances.lock() {
+        map.entry(instance_id).or_default().hitbox = Some((left, top, right, bottom));
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Фоновый hit-test оверлеев на уровне Win32 (главный фикс «невидимого прямоугольника»)
+//
+// CSS pointer-events:none НЕ работает для прозрачных окон Tauri/WebView2 на Windows:
+// ОС отдаёт клик окну по его прямоугольному frame, тело страницы при этом клика не видит.
+// Поэтому регион окна каждый кадр (~30 мс) переставляется ровно под видимый хитбокс спрайта:
+//   - курсор внутри хитбокса  -> HRGN прямоугольника хитбокса, окно получает клики;
+//   - курсор снаружи           -> пустой регион (1×1 вне экрана), клики уходят окнам под оверлеем.
+// Во время перетаскивания регион зафиксирован на весь хитбокс (захват не прерывается).
+// ---------------------------------------------------------------------------
+
+#[cfg(windows)]
+fn hit_test_windows() {
+    use std::sync::atomic::AtomicBool as AB;
+    use windows::Win32::Foundation::{HWND, POINT, RECT};
+    use windows::Win32::Graphics::Gdi::*;
+    use windows::Win32::UI::Input::KeyboardAndMouse::*;
+    use windows::Win32::UI::WindowsAndMessaging::*;
+
+    // Маленький пустой регион вне экрана: окно не принимает клики нигде.
+    unsafe fn apply_empty_region(hwnd: HWND) {
+        if let Ok(region) = CreateRectRgnIndirect(&RECT { left: -100, top: -100, right: -99, bottom: -99 }) {
+            let _ = SetWindowRgn(hwnd, Some(region), true);
+        }
+    }
+
+    unsafe fn apply_hitbox_region(hwnd: HWND, left: i32, top: i32, right: i32, bottom: i32) {
+        if right <= left || bottom <= top {
+            apply_empty_region(hwnd);
+            return;
+        }
+        if let Ok(region) = CreateRectRgn(left, top, right, bottom) {
+            let _ = SetWindowRgn(hwnd, Some(region), true);
+        }
+    }
+
+    let _ = AB::new(false);
+}
+
+#[cfg(windows)]
+fn start_hit_test_watcher(app: AppHandle) {
+    std::thread::spawn(move || {
+        use windows::Win32::Foundation::{POINT, RECT};
+        use windows::Win32::Graphics::Gdi::{CreateRectRgn, CreateRectRgnIndirect, SetWindowRgn};
+        use windows::Win32::UI::Input::KeyboardAndMouse::GetCursorPos;
+        use windows::Win32::UI::WindowsAndMessaging::{SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos};
+
+        let mut last_region: std::collections::HashMap<String, Option<(i32, i32, i32, i32)>> = std::collections::HashMap::new();
+        let mut last_interactive: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
+
+        loop {
+            std::thread::sleep(Duration::from_millis(33));
+
+            let mut cursor = POINT { x: 0, y: 0 };
+            let cursor_ok = unsafe { GetCursorPos(&mut cursor).is_ok() };
+            if !cursor_ok {
+                continue;
+            }
+
+            // Снимок инстансов: (id, хитбокс, окно существует и видно).
+            let snapshot: Vec<(String, Option<(i32, i32, i32, i32)>, bool)> = {
+                let Ok(map) = app.state::<AppState>().instances.lock() else { continue };
+                map.iter()
+                    .map(|(id, st)| {
+                        let visible = app
+                            .get_webview_window(&overlay_label(id))
+                            .map(|w| w.is_visible().unwrap_or(false))
+                            .unwrap_or(false);
+                        (id.clone(), st.hitbox, visible)
+                    })
+                    .collect()
+            };
+
+            // Удаляем записи регионов для исчезнувших инстансов.
+            last_region.retain(|id, _| snapshot.iter().any(|(sid, _, _)| sid == id));
+            last_interactive.retain(|id, _| snapshot.iter().any(|(sid, _, _)| sid == id));
+
+            for (id, hitbox, visible) in snapshot {
+                let Some(window) = app.get_webview_window(&overlay_label(&id)) else { continue };
+                let Ok(hwnd) = window.hwnd() else { continue };
+                let hwnd_val = hwnd.0 as isize;
+
+                if !visible || hitbox.is_none() {
+                    // Пустой регион: окно не перехватывает клики.
+                    if last_interactive.get(&id).copied() != Some(false) {
+                        unsafe {
+                            if let Ok(region) = CreateRectRgnIndirect(&RECT { left: -100, top: -100, right: -99, bottom: -99 }) {
+                                let _ = SetWindowRgn(hwnd, Some(region), true);
+                            }
+                        }
+                        last_interactive.insert(id.clone(), false);
+                        last_region.insert(id.clone(), None);
+                    }
+                    continue;
+                }
+
+                let (hl, ht, hr, hb) = hitbox.unwrap();
+                let Ok(win_pos) = window.outer_position() else { continue };
+                let inside = cursor.x >= win_pos.x + hl
+                    && cursor.x < win_pos.x + hr
+                    && cursor.y >= win_pos.y + ht
+                    && cursor.y < win_pos.y + hb;
+
+                let desired_interactive = inside;
+                let desired_region = if inside { Some((hl, ht, hr, hb)) } else { None };
+                let prev_region = last_region.get(&id).copied().flatten();
+                let prev_interactive = last_interactive.get(&id).copied();
+
+                if prev_interactive != Some(desired_interactive) || prev_region != desired_region {
+                    unsafe {
+                        if let Some((l, t, r, b)) = desired_region {
+                            if let Ok(region) = CreateRectRgn(l, t, r, b) {
+                                let _ = SetWindowRgn(hwnd, Some(region), true);
+                            }
+                        } else if let Ok(region) = CreateRectRgnIndirect(&RECT { left: -100, top: -100, right: -99, bottom: -99 }) {
+                            let _ = SetWindowRgn(hwnd, Some(region), true);
+                        }
+                        // Перерисовка региона не двигает окно; NOACTIVATE — чтобы не красть фокус.
+                        let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                    }
+                    last_region.insert(id.clone(), desired_region);
+                    last_interactive.insert(id.clone(), desired_interactive);
+                }
+                let _ = hwnd_val;
+            }
+        }
+    });
+}
+
+#[cfg(not(windows))]
+fn start_hit_test_watcher(app: AppHandle) {
+    let _ = app;
+}
+
 #[tauri::command]
 fn save_position(app: AppHandle, x: i32, y: i32, agent_id: Option<String>) -> Result<(), String> {
     let agent_id = resolve_agent_id(agent_id);
@@ -1920,6 +2079,7 @@ pub fn run() {
             set_clipboard_monitoring,
             apply_overlay_geometry,
             set_sprite_metrics,
+            set_hitbox_metrics,
             save_position,
             launch_pet,
             launch_agent,
@@ -1951,6 +2111,7 @@ pub fn run() {
                 state.clipboard_enabled.clone(),
                 state.clipboard_last.clone(),
             );
+            start_hit_test_watcher(app.handle().clone());
 
             // main-окна из tauri.conf.json остаются совместимым fallback-стартом.
             let _ = ensure_instance_windows(app.handle(), "main");

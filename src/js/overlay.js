@@ -89,6 +89,7 @@ async function init() {
     imageCache.clear();
     hitboxCache.clear();
     reportedTop = -1;
+    lastReportedHitboxKey = "";
     await refreshFloor();
     await refreshConfig();
     await setEmotion(currentEmotion, 0);
@@ -217,6 +218,9 @@ function applyMetrics(m) {
   root.style.setProperty("--pad-side", `${m.side}px`);
   root.style.setProperty("--pad-top", `${m.top}px`);
   root.style.setProperty("--pad-bottom", `${m.bottom}px`);
+  // Размер окна изменился — хитбокс в Rust нужно переотправить (watcher подхватит на следующем тике).
+  lastReportedHitboxKey = "";
+  reportHitboxToRust();
 }
 
 async function getEmotionImage(emotion) {
@@ -300,9 +304,33 @@ async function reportSpriteMetrics(emotion = currentEmotion) {
     ceilingY = workBounds.y - CEILING_HEIGHT_FACTOR * monitorBounds.h;
   }
   const offset = Math.round(spriteHitboxTopLogical() * scale);
-  if (offset === reportedTop) return;
-  reportedTop = offset;
-  try { await invoke("set_sprite_metrics", { offsetY: offset, instanceId: INSTANCE_ID }); } catch {}
+  if (offset !== reportedTop) {
+    reportedTop = offset;
+    try { await invoke("set_sprite_metrics", { offsetY: offset, instanceId: INSTANCE_ID }); } catch {}
+  }
+  reportHitboxToRust();
+}
+
+let lastReportedHitboxKey = "";
+function reportHitboxToRust() {
+  const hb = spriteHitboxHorizontalLogical();
+  const top = spriteHitboxTopLogical();
+  const bottom = spriteBottomOffsetLogical();
+  // Расширение под лампочку буфера: она сидит над хитбоксом (top-52px у кнопки 40px).
+  const bulbTop = Math.max(0, top - 58);
+  const bulbLeft = Math.max(0, hb.left + hb.width / 2 - 24);
+  const bulbRight = Math.min(metrics.width || hb.right + 24, hb.left + hb.width / 2 + 24);
+  const left = Math.round(Math.min(hb.left, bulbLeft) * scale);
+  const topPx = Math.round(Math.min(top, bulbTop) * scale);
+  const right = Math.round(Math.max(hb.right, bulbRight) * scale);
+  const bottomPx = Math.round(bottom * scale);
+  const key = `${left},${topPx},${right},${bottomPx}`;
+  if (key === lastReportedHitboxKey) return;
+  lastReportedHitboxKey = key;
+  invoke("set_hitbox_metrics", {
+    left, top: topPx, right, bottom: bottomPx,
+    instanceId: INSTANCE_ID,
+  }).catch(() => {});
 }
 
 async function setEmotion(emotion, autoResetMs = 2000) {
