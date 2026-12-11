@@ -65,10 +65,12 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "pos_x": None,
         "pos_y": None,
         # Удаление фона у пользовательских картинок:
-        # mode — none | flood | manual, key_color — цвет пипетки,
-        # tolerance — допуск цвета (5–100), edge_band — область удаления от краёв (0–100 %)
+        # mode — auto | none | manual,
+        # key_color — цвет пипетки, tolerance — допуск цвета (5–100),
+        # edge_band — область удаления от краёв (0–100 %).
+        # auto: прозрачные PNG не трогаем, непрозрачные чистим заливкой от краёв.
         "background": {
-            "mode": "flood",
+            "mode": "auto",
             "key_color": "#FFFFFF",
             "tolerance": 24,
             "edge_band": 30,
@@ -226,6 +228,13 @@ class ConfigManager:
         api_cfg["saved_models"] = saved_models
         if not current_model:
             api_cfg["model"] = saved_models[0]
+
+        # Миграция старого режима удаления фона "flood" на новый "auto"
+        background_cfg = self.data["character"].get("background")
+        if isinstance(background_cfg, dict) and str(
+            background_cfg.get("mode", "")
+        ).strip().lower() == "flood":
+            background_cfg["mode"] = "auto"
 
         return self.data
 

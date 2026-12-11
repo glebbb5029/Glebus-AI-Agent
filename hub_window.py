@@ -59,11 +59,12 @@ from bg_removal import (
     DEFAULT_EDGE_BAND,
     DEFAULT_KEY_COLOR,
     DEFAULT_TOLERANCE,
-    MODE_FLOOD,
+    MODE_AUTO,
     MODE_LABELS,
     MODE_MANUAL,
     MODE_NONE,
     BackgroundSettings,
+    needs_background_removal,
     preview_image,
     remove_background,
 )
@@ -136,14 +137,16 @@ class EmotionPreviewWidget(QLabel):
                 pix = QPixmap(str(path))
                 if not pix.isNull():
                     if self._config is not None:
-                        # Обрабатываем уменьшенную копию — миниатюра не требует полного разрешения
                         settings = BackgroundSettings.from_config(self._config.background)
-                        if settings.mode != MODE_NONE:
+                        # Прозрачные PNG и режим «не удалять фон» не обрабатываем:
+                        # миниатюра масштабируется напрямую из оригинала без потерь.
+                        image = pix.toImage()
+                        if needs_background_removal(image, settings):
                             pix = QPixmap.fromImage(
                                 preview_image(
-                                    pix.toImage(),
+                                    image,
                                     settings,
-                                    max_side=(self._size - 8) * 2,
+                                    max_side=max(256, (self._size - 8) * 4),
                                 )
                             )
                     self.setPixmap(
@@ -233,13 +236,21 @@ class CharacterSizePreview(QWidget):
         """Удаляет фон у кадра предпросмотра с кэшированием по cacheKey."""
         if pixmap.isNull() or self._bg_settings.mode == MODE_NONE:
             return pixmap
+
+        image = pixmap.toImage()
+        # Прозрачный PNG не обрабатываем: показываем полный оригинал и
+        # масштабируем его один раз при отрисовке — без двойной потери качества.
+        if not needs_background_removal(image, self._bg_settings):
+            return pixmap
+
         cache_key = pixmap.cacheKey()
         cached = self._bg_cache.get(cache_key)
         if cached is not None:
             return cached
 
-        image = pixmap.toImage()
-        limit = self._size * 2
+        # Для непрозрачных картинок ограничиваем разрешение обработки, но
+        # держим его достаточно высоким (не меньше 512 px) для чёткого превью.
+        limit = max(512, self._size * 2)
         if max(image.width(), image.height()) > limit:
             image = image.scaled(
                 limit,
@@ -404,7 +415,8 @@ class BackgroundPreviewWidget(QWidget):
         if self._source is None or self._source.isNull():
             self._processed = None
         else:
-            self._processed = preview_image(self._source, self._settings, max_side=300)
+            # 512 px достаточно для чёткого превью 232 px и при этом быстро
+            self._processed = preview_image(self._source, self._settings, max_side=512)
         self.update()
 
     def _draw_checkerboard(self, painter: QPainter, rect: QRectF) -> None:
@@ -952,8 +964,9 @@ class HubWindow(QMainWindow):
         layout.setSpacing(8)
 
         hint = QLabel(
-            "Умное удаление работает только от краёв картинки, поэтому белые детали "
-            "внутри контура персонажа (прядь волос, блики, одежда) остаются целыми."
+            "В режиме «Авто» PNG с уже прозрачным фоном загружается как есть — "
+            "белая прядь, кружева и блики сохраняются. У непрозрачных картинок фон "
+            "удаляется заливкой от краёв и останавливается на тёмном контуре персонажа."
         )
         hint.setWordWrap(True)
         hint.setStyleSheet("color: #94A3B8; font-size: 12px; background: transparent;")
@@ -1010,10 +1023,14 @@ class HubWindow(QMainWindow):
 
         band_row = QHBoxLayout()
         band_row.setSpacing(10)
-        band_row.addWidget(QLabel("Область удаления от краёв:"))
+        band_row.addWidget(QLabel("Область от краёв (%):"))
         self._bg_band_slider = QSlider(Qt.Orientation.Horizontal)
         self._bg_band_slider.setRange(0, 100)
         self._bg_band_slider.setValue(DEFAULT_EDGE_BAND)
+        self._bg_band_slider.setToolTip(
+            "Насколько глубоко от краёв картинки разрешено удалять фон. "
+            "Центральная область персонажа всегда защищена."
+        )
         self._bg_band_slider.valueChanged.connect(self._on_bg_band_changed)
         self._bg_band_value = QLabel(f"{DEFAULT_EDGE_BAND}%")
         self._bg_band_value.setFixedWidth(48)
@@ -1277,7 +1294,7 @@ class HubWindow(QMainWindow):
 
     def _current_background_settings(self) -> BackgroundSettings:
         return BackgroundSettings(
-            mode=str(self._bg_mode_combo.currentData() or MODE_FLOOD),
+            mode=str(self._bg_mode_combo.currentData() or MODE_AUTO),
             key_color=self._bg_color_hex,
             tolerance=int(self._bg_tolerance_slider.value()),
             edge_band=int(self._bg_band_slider.value()),
@@ -1309,7 +1326,7 @@ class HubWindow(QMainWindow):
         self._size_preview.set_size(pet_size)
 
     def _on_bg_mode_changed(self, _index: int) -> None:
-        mode = str(self._bg_mode_combo.currentData() or MODE_FLOOD)
+        mode = str(self._bg_mode_combo.currentData() or MODE_AUTO)
         self._bg_pipette_btn.setEnabled(mode != MODE_NONE)
         if mode == MODE_NONE:
             self._bg_pipette_btn.setChecked(False)
