@@ -1593,40 +1593,12 @@ fn set_hitbox_metrics(
 // ---------------------------------------------------------------------------
 
 #[cfg(windows)]
-fn hit_test_windows() {
-    use std::sync::atomic::AtomicBool as AB;
-    use windows::Win32::Foundation::{HWND, POINT, RECT};
-    use windows::Win32::Graphics::Gdi::*;
-    use windows::Win32::UI::Input::KeyboardAndMouse::*;
-    use windows::Win32::UI::WindowsAndMessaging::*;
-
-    // Маленький пустой регион вне экрана: окно не принимает клики нигде.
-    unsafe fn apply_empty_region(hwnd: HWND) {
-        if let Ok(region) = CreateRectRgnIndirect(&RECT { left: -100, top: -100, right: -99, bottom: -99 }) {
-            let _ = SetWindowRgn(hwnd, Some(region), true);
-        }
-    }
-
-    unsafe fn apply_hitbox_region(hwnd: HWND, left: i32, top: i32, right: i32, bottom: i32) {
-        if right <= left || bottom <= top {
-            apply_empty_region(hwnd);
-            return;
-        }
-        if let Ok(region) = CreateRectRgn(left, top, right, bottom) {
-            let _ = SetWindowRgn(hwnd, Some(region), true);
-        }
-    }
-
-    let _ = AB::new(false);
-}
-
-#[cfg(windows)]
 fn start_hit_test_watcher(app: AppHandle) {
     std::thread::spawn(move || {
-        use windows::Win32::Foundation::{POINT, RECT};
-        use windows::Win32::Graphics::Gdi::{CreateRectRgn, CreateRectRgnIndirect, SetWindowRgn};
+        use windows::Win32::Foundation::POINT;
+        use windows::Win32::Graphics::Gdi::CreateRectRgn;
         use windows::Win32::UI::Input::KeyboardAndMouse::GetCursorPos;
-        use windows::Win32::UI::WindowsAndMessaging::{SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos};
+        use windows::Win32::UI::WindowsAndMessaging::{SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, SetWindowRgn as SetWindowRgnWinUser};
 
         let mut last_region: std::collections::HashMap<String, Option<(i32, i32, i32, i32)>> = std::collections::HashMap::new();
         let mut last_interactive: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
@@ -1667,8 +1639,9 @@ fn start_hit_test_watcher(app: AppHandle) {
                     // Пустой регион: окно не перехватывает клики.
                     if last_interactive.get(&id).copied() != Some(false) {
                         unsafe {
-                            if let Ok(region) = CreateRectRgnIndirect(&RECT { left: -100, top: -100, right: -99, bottom: -99 }) {
-                                let _ = SetWindowRgn(hwnd, Some(region), true);
+                            let region = CreateRectRgn(-100, -100, -99, -99);
+                            if !region.is_invalid() {
+                                let _ = SetWindowRgnWinUser(hwnd, Some(region), true);
                             }
                         }
                         last_interactive.insert(id.clone(), false);
@@ -1691,12 +1664,12 @@ fn start_hit_test_watcher(app: AppHandle) {
 
                 if prev_interactive != Some(desired_interactive) || prev_region != desired_region {
                     unsafe {
-                        if let Some((l, t, r, b)) = desired_region {
-                            if let Ok(region) = CreateRectRgn(l, t, r, b) {
-                                let _ = SetWindowRgn(hwnd, Some(region), true);
-                            }
-                        } else if let Ok(region) = CreateRectRgnIndirect(&RECT { left: -100, top: -100, right: -99, bottom: -99 }) {
-                            let _ = SetWindowRgn(hwnd, Some(region), true);
+                        let region = match desired_region {
+                            Some((l, t, r, b)) => CreateRectRgn(l, t, r, b),
+                            None => CreateRectRgn(-100, -100, -99, -99),
+                        };
+                        if !region.is_invalid() {
+                            let _ = SetWindowRgnWinUser(hwnd, Some(region), true);
                         }
                         // Перерисовка региона не двигает окно; NOACTIVATE — чтобы не красть фокус.
                         let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
