@@ -36,6 +36,7 @@ from PyQt6.QtGui import (
     QPen,
     QPixmap,
     QRadialGradient,
+    QShowEvent,
 )
 from PyQt6.QtWidgets import QApplication, QMenu, QWidget
 
@@ -360,9 +361,15 @@ class PetOverlay(QWidget):
     TOP_EXTRA_HEIGHT = 54
     SIDE_EXTRA_WIDTH = 44
 
+    # Базовый размер персонажа (1.0x) и допустимый диапазон ползунка в Хабе
+    BASE_PET_SIZE = 160
+    MIN_PET_SIZE = 80
+    MAX_PET_SIZE = 350
+
     def __init__(self, config: ConfigManager, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.config = config
+        self._pet_size: int = self.BASE_PET_SIZE
 
         # Настройка прозрачного окна без рамок поверх всех окон
         self.setWindowFlags(
@@ -430,17 +437,51 @@ class PetOverlay(QWidget):
 
     def apply_config(self) -> None:
         """Применяет изменения настроек размера, картинок и режима вредины."""
-        pet_size = int(self.config.character.get("size", 132) or 132)
-        pet_size = max(80, min(240, pet_size))
+        pet_size = int(
+            self.config.character.get("size", self.BASE_PET_SIZE) or self.BASE_PET_SIZE
+        )
+        pet_size = max(self.MIN_PET_SIZE, min(self.MAX_PET_SIZE, pet_size))
         self._pet_size = pet_size
 
-        total_w = pet_size + self.SIDE_EXTRA_WIDTH * 2
-        total_h = pet_size + self.TOP_EXTRA_HEIGHT + 12
-        self.setFixedSize(QSize(total_w, total_h))
+        self._apply_window_size()
+        self._clamp_to_screen()
 
         # Перезагружаем графику для текущей эмоции
         self._load_media_for_emotion(self._emotion)
         self.update()
+
+    def _apply_window_size(self) -> None:
+        """
+        Жёстко фиксирует размер окна оверлея под выбранный размер персонажа.
+
+        На Windows 10 прозрачное окно без layout может схлопнуться в 1 пиксель,
+        поэтому размер задаётся одновременно через setFixedSize, resize и adjustSize.
+        """
+        total_w = self._pet_size + self.SIDE_EXTRA_WIDTH * 2
+        total_h = self._pet_size + self.TOP_EXTRA_HEIGHT + 12
+        target = QSize(total_w, total_h)
+        self.setMinimumSize(target)
+        self.setMaximumSize(target)
+        self.setFixedSize(target)
+        self.resize(target)
+        self.adjustSize()
+
+    def showEvent(self, event: QShowEvent) -> None:  # noqa: N802
+        """Повторно фиксирует размер при показе окна (защита от схлопывания на Windows)."""
+        super().showEvent(event)
+        self._apply_window_size()
+
+    def _clamp_to_screen(self) -> None:
+        """Не даёт окну уйти за границы экрана после изменения размера персонажа."""
+        screen = QGuiApplication.primaryScreen()
+        if not screen:
+            return
+        avail = screen.availableGeometry()
+        x = max(avail.left(), min(self.x(), avail.right() - self.width()))
+        y = max(avail.top(), min(self.y(), avail.bottom() - self.height()))
+        if (x, y) != (self.x(), self.y()):
+            self.move(x, y)
+            self.position_changed.emit(self.pos())
 
     def _restore_initial_position(self) -> None:
         """Восстанавливает сохранённую позицию или ставит персонажа в правый нижний угол."""
@@ -471,11 +512,14 @@ class PetOverlay(QWidget):
 
     def pet_visual_rect(self) -> QRectF:
         """Возвращает прямоугольник тела персонажа внутри окна оверлея."""
+        pet = self._pet_size
+        if pet <= 0:
+            pet = max(self.MIN_PET_SIZE, min(self.width(), self.height()))
         return QRectF(
             self.SIDE_EXTRA_WIDTH,
             self.TOP_EXTRA_HEIGHT,
-            self._pet_size,
-            self._pet_size,
+            pet,
+            pet,
         )
 
     def bulb_rect(self) -> QRectF:
