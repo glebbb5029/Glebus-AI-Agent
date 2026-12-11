@@ -1,7 +1,7 @@
 {
   "name": "glebus-ai-agent",
   "private": true,
-  "version": "1.2.6",
+  "version": "1.2.5",
   "type": "module",
   "description": "Glebus AI-Agent — сверхлёгкий настольный ИИ-питомец на Tauri v2",
   "scripts": {

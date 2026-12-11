@@ -1596,9 +1596,8 @@ fn set_hitbox_metrics(
 fn start_hit_test_watcher(app: AppHandle) {
     std::thread::spawn(move || {
         use windows::Win32::Foundation::POINT;
-        use windows::Win32::Graphics::Gdi::CreateRectRgn;
-        use windows::Win32::UI::Input::KeyboardAndMouse::GetCursorPos;
-        use windows::Win32::UI::WindowsAndMessaging::{SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, SetWindowRgn as SetWindowRgnWinUser};
+        use windows::Win32::Graphics::Gdi::{CreateRectRgn, SetWindowRgn as SetWindowRgnWinUser};
+        use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos};
 
         let mut last_region: std::collections::HashMap<String, Option<(i32, i32, i32, i32)>> = std::collections::HashMap::new();
         let mut last_interactive: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
@@ -1614,7 +1613,8 @@ fn start_hit_test_watcher(app: AppHandle) {
 
             // Снимок инстансов: (id, хитбокс, окно существует и видно).
             let snapshot: Vec<(String, Option<(i32, i32, i32, i32)>, bool)> = {
-                let Ok(map) = app.state::<AppState>().instances.lock() else { continue };
+                let state = app.state::<AppState>();
+                let Ok(map) = state.instances.lock() else { continue };
                 map.iter()
                     .map(|(id, st)| {
                         let visible = app

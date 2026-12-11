@@ -1,3 +1,4 @@
 CRITICAL: DO NOT output any progress messages, status updates, or commentary between tool calls. Output ONLY tool calls until the entire task is 100% finished. Only write a text response at the very end when everything is done.
 После выполнения git push и отправки тега НЕ жди завершения сборки в GitHub Actions (не используй Start-Sleep, sleep, циклы опроса API или gh run watch). Сразу завершай работу и отдавай прямую ссылку на будущий релиз по шаблону:
 https://github.com<тег> (и ссылку на Actions: https://github.com), предупредив, что .exe появится там через несколько минут после завершения CI.
+запрещено читать личные данные, апи ключи и переменные системы(там апи ключи)
