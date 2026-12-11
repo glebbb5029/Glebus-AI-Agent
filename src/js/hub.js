@@ -3,8 +3,6 @@ import { emitTo, listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 
 import {
-  EMOTIONS,
-  EMOTION_LABELS,
   clamp,
   debounce,
   extFromDataUrl,
@@ -13,6 +11,7 @@ import {
   isVectorOrAnimated,
   loadImage,
   mascotSVG,
+  normalizeEmotions,
   showToast,
 } from "./shared.js";
 
@@ -42,6 +41,8 @@ const UI = {
   inPrice: $("inPrice"),
   outPrice: $("outPrice"),
   emotionGrid: $("emotionGrid"),
+  newEmotionName: $("newEmotionName"),
+  addEmotionBtn: $("addEmotionBtn"),
   bgCanvas: $("bgCanvas"),
   bgImage: $("bgImage"),
   bgMascot: $("bgMascot"),
@@ -68,15 +69,13 @@ const UI = {
 let config = null;
 /** Секретный ключ, введённый вручную: живёт только в памяти этой сессии. */
 let literalApiKey = "";
-let activeEmotion = "idle";
+let emotions = normalizeEmotions(null);
+let activeEmotion = emotions[0].id;
 let pipetteActive = false;
 let previewState = null;
 
 /** @type {Record<string, {processed: string|null, original: string|null, ext: string}>} */
 const images = {};
-for (const emotion of EMOTIONS) {
-  images[emotion] = { processed: null, original: null, ext: "" };
-}
 
 // ---------------------------------------------------------------------------
 // Инициализация
@@ -84,7 +83,6 @@ for (const emotion of EMOTIONS) {
 
 async function init() {
   UI.brandAvatar.innerHTML = mascotSVG("idle");
-  buildEmotionCards();
   bindEvents();
 
   try {
@@ -106,6 +104,15 @@ async function init() {
 }
 
 function applyConfigToUi(cfg) {
+  emotions = normalizeEmotions(cfg.character?.emotions);
+  if (!emotions.some((item) => item.id === activeEmotion)) {
+    activeEmotion = emotions[0].id;
+  }
+  for (const item of emotions) {
+    if (!images[item.id]) images[item.id] = { processed: null, original: null, ext: "" };
+  }
+  buildEmotionCards();
+
   UI.baseUrl.value = cfg.api.base_url || "https://api.openai.com/v1";
   UI.apiKey.value = cfg.api.api_key || "";
   UI.contextLimit.value = cfg.api.context_limit ?? 16;
@@ -155,7 +162,8 @@ function updateKeyHint() {
 
 async function loadAllImages() {
   await Promise.all(
-    EMOTIONS.map(async (emotion) => {
+    emotions.map(async (item) => {
+      const emotion = item.id;
       let processed = null;
       let original = null;
       try {
@@ -184,31 +192,46 @@ async function loadAllImages() {
 // ---------------------------------------------------------------------------
 
 function buildEmotionCards() {
-  for (const emotion of EMOTIONS) {
+  UI.emotionGrid.innerHTML = "";
+  for (const emo of emotions) {
     const card = document.createElement("div");
     card.className = "emotion-card";
-    card.dataset.emotion = emotion;
+    card.dataset.emotion = emo.id;
     card.innerHTML = `
       <div class="emotion-thumb"><div class="thumb-content"></div></div>
-      <div class="emotion-name"><span>${EMOTION_LABELS[emotion]}</span><small>${emotion}</small></div>
+      <input class="emotion-name-input" type="text" maxlength="32" spellcheck="false" title="Название эмоции — его использует нейросеть" />
       <div class="emotion-actions">
         <button class="btn mini ghost upload" type="button">Загрузить</button>
         <button class="btn mini ghost reset" type="button">Сброс</button>
+        <button class="btn mini danger-icon remove" type="button" title="Удалить эмоцию">✕</button>
       </div>
     `;
+    const nameInput = card.querySelector(".emotion-name-input");
+    nameInput.value = emo.name;
+    nameInput.addEventListener("click", (event) => event.stopPropagation());
+    nameInput.addEventListener("change", () => renameEmotion(emo.id, nameInput.value));
     card.addEventListener("click", (event) => {
-      if (event.target.closest(".emotion-actions")) return;
-      selectEmotion(emotion);
+      if (event.target.closest(".emotion-actions") || event.target.closest(".emotion-name-input")) {
+        return;
+      }
+      selectEmotion(emo.id);
     });
     card.querySelector(".upload").addEventListener("click", (event) => {
       event.stopPropagation();
-      uploadImage(emotion);
+      uploadImage(emo.id);
     });
     card.querySelector(".reset").addEventListener("click", (event) => {
       event.stopPropagation();
-      resetImage(emotion);
+      resetImage(emo.id);
+    });
+    const removeBtn = card.querySelector(".remove");
+    removeBtn.disabled = emo.id === "idle" || emotions.length <= 1;
+    removeBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      removeEmotion(emo.id);
     });
     UI.emotionGrid.appendChild(card);
+    updateEmotionCard(emo.id);
   }
 }
 
@@ -226,14 +249,101 @@ function updateEmotionCard(emotion) {
 }
 
 function selectEmotion(emotion) {
+  if (!emotions.some((item) => item.id === emotion)) return;
   activeEmotion = emotion;
-  for (const item of EMOTIONS) {
+  for (const item of emotions) {
     UI.emotionGrid
-      .querySelector(`[data-emotion="${item}"]`)
-      ?.classList.toggle("active", item === activeEmotion);
+      .querySelector(`[data-emotion="${item.id}"]`)
+      ?.classList.toggle("active", item.id === activeEmotion);
   }
   renderSizePreview();
   renderBackgroundPreview();
+}
+
+function emotionName(id) {
+  return emotions.find((item) => item.id === id)?.name || id;
+}
+
+function sanitizeEmotionName(value) {
+  return String(value || "")
+    .replace(/[\[\]]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 32);
+}
+
+function uniqueEmotionId() {
+  const used = new Set(emotions.map((item) => item.id));
+  let index = 1;
+  while (used.has(`emo${index}`)) index += 1;
+  return `emo${index}`;
+}
+
+async function addEmotion() {
+  const name = sanitizeEmotionName(UI.newEmotionName.value);
+  if (!name) return;
+  if (emotions.some((item) => item.name.toLowerCase() === name.toLowerCase())) {
+    showToast("Эмоция с таким названием уже есть", true);
+    return;
+  }
+  const id = uniqueEmotionId();
+  emotions.push({ id, name });
+  images[id] = { processed: null, original: null, ext: "" };
+  if (!config.character) config.character = {};
+  config.character.emotions = emotions;
+  if (!config.character.images) config.character.images = {};
+  config.character.images[id] = "";
+  activeEmotion = id;
+  UI.newEmotionName.value = "";
+  buildEmotionCards();
+  renderSizePreview();
+  await renderBackgroundPreview();
+  await saveConfig(true);
+  showToast(`Эмоция «${name}» добавлена — загрузите для неё картинку`);
+}
+
+async function removeEmotion(id) {
+  if (id === "idle" || emotions.length <= 1) return;
+  const removed = emotions.find((item) => item.id === id);
+  emotions = emotions.filter((item) => item.id !== id);
+  delete images[id];
+  config.character.emotions = emotions;
+  if (config.character.images) delete config.character.images[id];
+  if (activeEmotion === id) activeEmotion = emotions[0].id;
+  try {
+    await invoke("clear_emotion_image", { emotion: id });
+  } catch {
+    /* файла могло не быть */
+  }
+  buildEmotionCards();
+  renderSizePreview();
+  await renderBackgroundPreview();
+  await saveConfig(true);
+  showToast(`Эмоция «${removed?.name || id}» удалена`);
+}
+
+async function renameEmotion(id, value) {
+  const emo = emotions.find((item) => item.id === id);
+  if (!emo) return;
+  const name = sanitizeEmotionName(value);
+  if (!name) {
+    buildEmotionCards();
+    return;
+  }
+  if (
+    emotions.some(
+      (item) => item.id !== id && item.name.toLowerCase() === name.toLowerCase()
+    )
+  ) {
+    showToast("Эмоция с таким названием уже есть", true);
+    buildEmotionCards();
+    return;
+  }
+  emo.name = name;
+  config.character.emotions = emotions;
+  buildEmotionCards();
+  await saveConfig(true);
+  showToast(`Эмоция переименована в «${name}»`);
 }
 
 function renderSizePreview() {
@@ -541,7 +651,7 @@ async function applyBackgroundToActiveImage() {
     await emitTo("overlay", "config-changed");
     showToast(
       result.changed
-        ? `Фон для «${EMOTION_LABELS[activeEmotion]}» удалён`
+        ? `Фон для «${emotionName(activeEmotion)}» удалён`
         : "Фон не изменён (прозрачный PNG или режим без удаления)"
     );
   } catch (error) {
@@ -560,7 +670,7 @@ async function uploadImage(emotion) {
     const selected = await open({
       multiple: false,
       directory: false,
-      title: `Выберите изображение для «${EMOTION_LABELS[emotion]}»`,
+      title: `Выберите изображение для «${emotionName(emotion)}»`,
       filters: [
         {
           name: "Изображения",
@@ -597,7 +707,7 @@ async function uploadImage(emotion) {
     updateEmotionCard(emotion);
     selectEmotion(emotion);
     await emitTo("overlay", "config-changed");
-    showToast(`Изображение «${EMOTION_LABELS[emotion]}» сохранено`);
+    showToast(`Изображение «${emotionName(emotion)}» сохранено`);
   } catch (error) {
     showToast(`Ошибка загрузки: ${error}`, true);
   }
@@ -613,7 +723,7 @@ async function resetImage(emotion) {
       await renderBackgroundPreview();
     }
     await emitTo("overlay", "config-changed");
-    showToast(`Изображение «${EMOTION_LABELS[emotion]}» сброшено`);
+    showToast(`Изображение «${emotionName(emotion)}» сброшено`);
   } catch (error) {
     showToast(`Ошибка сброса: ${error}`, true);
   }
@@ -677,6 +787,7 @@ function collectConfig() {
 
   next.character.size = clamp(Number(UI.sizeSlider.value) || 160, 80, 350);
   next.character.background = getBgSettings();
+  next.character.emotions = emotions.map((item) => ({ ...item }));
 
   next.persona.system_prompt = UI.systemPrompt.value;
   next.persona.grumpy_mode = UI.grumpyMode.checked;
@@ -775,6 +886,14 @@ function bindEvents() {
   UI.sizeSlider.addEventListener("input", () => {
     renderSizePreview();
     autoSave();
+  });
+
+  UI.addEmotionBtn.addEventListener("click", addEmotion);
+  UI.newEmotionName.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      addEmotion();
+    }
   });
 
   UI.baseUrl.addEventListener("input", autoSave);

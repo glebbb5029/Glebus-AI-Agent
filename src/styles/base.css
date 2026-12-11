@@ -1,19 +1,20 @@
 :root {
-  --bg: #070c17;
-  --bg-soft: #0b1322;
-  --panel: #0f1a2c;
-  --panel-2: #121f35;
-  --border: #22304a;
-  --border-soft: #1a263c;
-  --text: #e6edf7;
-  --muted: #93a4bd;
-  --accent: #2dd4bf;
-  --accent-2: #38bdf8;
-  --accent-3: #818cf8;
-  --danger: #f87171;
-  --warn: #fbbf24;
+  /* Матовая палитра, снятая с логотипа (#403050 · #49395D · #7060A0 · #8060A0) */
+  --bg: #141018;
+  --bg-soft: #191320;
+  --panel: #211a2b;
+  --panel-2: #2a2136;
+  --border: #3a2f4a;
+  --border-soft: #2c2338;
+  --text: #eae4f1;
+  --muted: #a496b5;
+  --accent: #8a6bb0;
+  --accent-2: #6f5893;
+  --accent-3: #b49ad4;
+  --danger: #c98a92;
+  --warn: #c9b184;
   --radius: 16px;
-  --shadow: 0 18px 50px rgba(0, 0, 0, 0.45);
+  --shadow: 0 16px 40px rgba(8, 5, 12, 0.55);
   color-scheme: dark;
 }
 
@@ -35,8 +36,8 @@ body {
 body {
   font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
   background:
-    radial-gradient(1100px 600px at 15% -10%, rgba(45, 212, 191, 0.14), transparent 60%),
-    radial-gradient(900px 500px at 100% 0%, rgba(129, 140, 248, 0.12), transparent 55%),
+    radial-gradient(1100px 640px at 12% -12%, rgba(138, 107, 176, 0.10), transparent 60%),
+    radial-gradient(900px 560px at 100% 0%, rgba(111, 88, 147, 0.08), transparent 55%),
     var(--bg);
   color: var(--text);
   font-size: 14px;
@@ -71,8 +72,8 @@ p {
 code {
   font-family: "Cascadia Code", "Consolas", monospace;
   font-size: 12px;
-  background: rgba(45, 212, 191, 0.1);
-  color: #9df5e6;
+  background: rgba(138, 107, 176, 0.14);
+  color: #d9c8ec;
   padding: 1px 5px;
   border-radius: 6px;
 }
@@ -109,9 +110,9 @@ code {
 
 .pill {
   font-size: 11px;
-  color: #a7f3d0;
-  background: rgba(45, 212, 191, 0.12);
-  border: 1px solid rgba(45, 212, 191, 0.28);
+  color: #d9c8ec;
+  background: rgba(138, 107, 176, 0.14);
+  border: 1px solid rgba(138, 107, 176, 0.32);
   border-radius: 999px;
   padding: 3px 10px;
   white-space: nowrap;
@@ -145,8 +146,8 @@ code {
 }
 
 .btn:hover {
-  border-color: #37507a;
-  background: #17253e;
+  border-color: #4a3a5f;
+  background: #2f2540;
 }
 
 .btn:active {
@@ -154,9 +155,9 @@ code {
 }
 
 .btn.primary {
-  background: linear-gradient(135deg, #14b8a6, #0ea5e9);
+  background: var(--accent);
   border-color: transparent;
-  color: #04121a;
+  color: #17111f;
 }
 
 .btn.primary:hover {
@@ -174,9 +175,9 @@ code {
 }
 
 .btn.danger-icon {
-  background: rgba(248, 113, 113, 0.08);
-  border-color: rgba(248, 113, 113, 0.35);
-  color: #fca5a5;
+  background: rgba(201, 138, 146, 0.10);
+  border-color: rgba(201, 138, 146, 0.38);
+  color: #e3b4ba;
 }
 
 .btn:disabled {
@@ -190,7 +191,7 @@ textarea {
   font-family: inherit;
   font-size: 13px;
   color: var(--text);
-  background: #0a1426;
+  background: #18121f;
   border: 1px solid var(--border);
   border-radius: 10px;
   padding: 9px 11px;
@@ -202,8 +203,8 @@ textarea {
 input:focus,
 select:focus,
 textarea:focus {
-  border-color: rgba(45, 212, 191, 0.65);
-  box-shadow: 0 0 0 3px rgba(45, 212, 191, 0.12);
+  border-color: rgba(138, 107, 176, 0.65);
+  box-shadow: 0 0 0 3px rgba(138, 107, 176, 0.12);
 }
 
 input[type="range"] {
@@ -220,7 +221,7 @@ input[type="color"] {
   width: 44px;
   height: 34px;
   cursor: pointer;
-  background: #0a1426;
+  background: #18121f;
 }
 
 textarea {
@@ -290,12 +291,12 @@ select {
   position: absolute;
   inset: 0;
   border-radius: 12px;
-  background-color: #0b1424;
+  background-color: #191320;
   background-image:
-    linear-gradient(45deg, #16233a 25%, transparent 25%),
-    linear-gradient(-45deg, #16233a 25%, transparent 25%),
-    linear-gradient(45deg, transparent 75%, #16233a 75%),
-    linear-gradient(-45deg, transparent 75%, #16233a 75%);
+    linear-gradient(45deg, #251c31 25%, transparent 25%),
+    linear-gradient(-45deg, #251c31 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #251c31 75%),
+    linear-gradient(-45deg, transparent 75%, #251c31 75%);
   background-size: 18px 18px;
   background-position: 0 0, 0 9px, 9px -9px, -9px 0;
 }
@@ -363,9 +364,9 @@ select {
   position: fixed;
   bottom: 22px;
   right: 22px;
-  background: #0f2a25;
-  border: 1px solid rgba(45, 212, 191, 0.45);
-  color: #a7f3d0;
+  background: #241d2f;
+  border: 1px solid rgba(138, 107, 176, 0.5);
+  color: #ddcff0;
   border-radius: 12px;
   padding: 10px 16px;
   font-size: 13px;
@@ -375,9 +376,9 @@ select {
 }
 
 .toast.error {
-  background: #2a1214;
-  border-color: rgba(248, 113, 113, 0.5);
-  color: #fca5a5;
+  background: #2a171a;
+  border-color: rgba(201, 138, 146, 0.55);
+  color: #ecc2c8;
 }
 
 @keyframes toast-in {
@@ -389,28 +390,28 @@ select {
 
 /* ---- Встроенный SVG-маскот ---- */
 .mascot {
-  --m-body: #2dd4bf;
-  --m-body-dark: #0f766e;
-  --m-glow: #e2f7f4;
+  --m-body: #8a6bb0;
+  --m-body-dark: #4a3566;
+  --m-glow: #efe7f8;
   overflow: visible;
 }
 
 .mascot.emotion-happy {
-  --m-body: #fbbf24;
-  --m-body-dark: #b45309;
-  --m-glow: #fef9c3;
+  --m-body: #c2a878;
+  --m-body-dark: #7a5f3a;
+  --m-glow: #f3e8d4;
 }
 
 .mascot.emotion-angry {
-  --m-body: #f87171;
-  --m-body-dark: #991b1b;
-  --m-glow: #fecaca;
+  --m-body: #c98a92;
+  --m-body-dark: #7d4a52;
+  --m-glow: #f0d6d9;
 }
 
 .mascot.emotion-thinking {
-  --m-body: #60a5fa;
-  --m-body-dark: #1d4ed8;
-  --m-glow: #bfdbfe;
+  --m-body: #8797c4;
+  --m-body-dark: #4a5680;
+  --m-glow: #dde3f4;
 }
 
 .mascot .mascot-float {
@@ -490,7 +491,7 @@ select {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #23324d;
+  background: #3a2f4a;
   border-radius: 99px;
   border: 2px solid transparent;
   background-clip: content-box;

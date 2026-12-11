@@ -2,59 +2,108 @@ import { mascotSVG } from "./mascot.js";
 
 export { mascotSVG };
 
-export const EMOTIONS = ["idle", "thinking", "happy", "angry"];
-export const EMOTION_LABELS = {
-  idle: "Обычный",
-  thinking: "Думает",
-  happy: "Радуется",
-  angry: "Злится",
-};
-export const EMOTION_SHORT = {
-  idle: "idle",
-  thinking: "thinking",
-  happy: "happy",
-  angry: "angry",
-};
+export const DEFAULT_EMOTIONS = [
+  { id: "idle", name: "Обычный" },
+  { id: "thinking", name: "Думает" },
+  { id: "happy", name: "Радуется" },
+  { id: "angry", name: "Злится" },
+];
 
-const EMOTION_TAG_RE =
-  /^\s*["'«»“”„`*_]*\s*\[\s*(IDLE|HAPPY|ANGRY|THINKING)\s*\]\s*["'«»“”„`*_]*\s*[:\-–—]?\s*/i;
+export const EMOTIONS = DEFAULT_EMOTIONS.map((item) => item.id);
+export const EMOTION_LABELS = Object.fromEntries(
+  DEFAULT_EMOTIONS.map((item) => [item.id, item.name])
+);
+export const EMOTION_SHORT = Object.fromEntries(
+  DEFAULT_EMOTIONS.map((item) => [item.id, item.id])
+);
 
 /**
- * Строгое правило интерфейса: ответ начинается с [IDLE]/[HAPPY]/[ANGRY]/[THINKING],
- * допускается обрамление звёздочками (**[HAPPY]**). Используется как
- * гарантированный «вырезатель» тега перед рендером Markdown.
+ * Приводит список эмоций из конфига к безопасному виду:
+ * [{id, name}], уникальные id, всегда есть idle.
  */
-export const STRICT_EMOTION_TAG_RE = /^\s*\*?\[(IDLE|HAPPY|ANGRY|THINKING)\]\*?\s*/i;
+export function normalizeEmotions(raw) {
+  const list = Array.isArray(raw) ? raw : [];
+  const out = [];
+  const ids = new Set();
+  for (const item of list) {
+    const id = String(item?.id ?? "").trim().toLowerCase();
+    if (!/^[a-z0-9_-]{1,64}$/.test(id) || ids.has(id)) continue;
+    const name =
+      String(item?.name ?? id)
+        .replace(/[\[\]]/g, " ")
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 32) || "Эмоция";
+    ids.add(id);
+    out.push({ id, name });
+  }
+  if (!out.length) return DEFAULT_EMOTIONS.map((item) => ({ ...item }));
+  if (!ids.has("idle")) out.unshift({ id: "idle", name: "Обычный" });
+  return out;
+}
+
+const FALLBACK_TAG_RE =
+  /^\s*\*{0,2}\[\s*(IDLE|HAPPY|ANGRY|THINKING)\s*\]\*{0,2}\s*/i;
+
+function escapeRegExp(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function buildEmotionTagRegex(emotions) {
+  const parts = [];
+  for (const emotion of emotions) {
+    if (emotion.name) parts.push(escapeRegExp(emotion.name.trim()));
+    if (emotion.id) parts.push(escapeRegExp(emotion.id.trim()));
+  }
+  const unique = [...new Set(parts.filter(Boolean))].sort(
+    (a, b) => b.length - a.length
+  );
+  if (!unique.length) return FALLBACK_TAG_RE;
+  return new RegExp(
+    `^\\s*\\*{0,2}\\[\\s*(${unique.join("|")})\\s*\\]\\*{0,2}\\s*`,
+    "i"
+  );
+}
 
 /**
- * Гарантированно вырезает ведущий тег эмоции из текста ответа.
- * Основной проход — точное правило из ТЗ, запасной — допускает `**`, кавычки
- * и повторные теги. Не зависит от регистра.
+ * Гарантированно вырезает ведущий тег эмоции (по её названию или id) из текста.
+ * Поддерживает `[Название]`, `**[Название]**`, английские `[HAPPY]` и повторные теги.
  */
-export function stripEmotionTag(raw) {
+export function stripEmotionTag(raw, emotions = DEFAULT_EMOTIONS) {
+  const list = normalizeEmotions(emotions);
+  const regex = buildEmotionTagRegex(list);
   let text = typeof raw === "string" ? raw : "";
   let previous;
   do {
     previous = text;
-    text = text.replace(STRICT_EMOTION_TAG_RE, "").replace(EMOTION_TAG_RE, "");
+    text = text.replace(regex, "").replace(FALLBACK_TAG_RE, "");
   } while (text !== previous);
   return text;
 }
 
 /**
- * Извлекает тег эмоции из начала ответа.
- * Сначала пробует строгое правило, затем — расширенное (кавычки и т. п.).
- * @returns {{emotion: string, text: string}}
+ * Извлекает эмоцию из ведущего тега. Ищет совпадение по названию эмоции
+ * (как выбирает нейросеть) или по её id.
+ * @returns {{emotion: string, text: string}} emotion — id эмоции
  */
-export function parseEmotionTag(raw) {
+export function parseEmotionTag(raw, emotions = DEFAULT_EMOTIONS) {
   const source = typeof raw === "string" ? raw : "";
-  if (!source) return { emotion: "idle", text: "" };
+  const list = normalizeEmotions(emotions);
+  const idleId = list.find((item) => item.id === "idle")?.id || list[0].id;
+  if (!source) return { emotion: idleId, text: "" };
 
-  const match = source.match(STRICT_EMOTION_TAG_RE) || source.match(EMOTION_TAG_RE);
-  if (!match) return { emotion: "idle", text: source.trim() };
+  const match = source.match(buildEmotionTagRegex(list));
+  if (!match) return { emotion: idleId, text: source.trim() };
+
+  const matched = match[1].trim().toLowerCase();
+  const found = list.find(
+    (item) =>
+      item.name.trim().toLowerCase() === matched ||
+      item.id.toLowerCase() === matched
+  );
   return {
-    emotion: match[1].toLowerCase(),
-    text: stripEmotionTag(source).replace(/^\s+/, ""),
+    emotion: found ? found.id : idleId,
+    text: stripEmotionTag(source, list).replace(/^\s+/, ""),
   };
 }
 

@@ -55,6 +55,12 @@ fn default_config() -> Value {
                 "happy": "",
                 "angry": ""
             },
+            "emotions": [
+                { "id": "idle", "name": "Обычный" },
+                { "id": "thinking", "name": "Думает" },
+                { "id": "happy", "name": "Радуется" },
+                { "id": "angry", "name": "Злится" }
+            ],
             "size": 160,
             "pos_x": null,
             "pos_y": null,
@@ -169,6 +175,8 @@ fn normalize_config(cfg: &mut Value) {
             background.insert("mode".to_string(), json!("auto"));
         }
     }
+
+    normalize_character_emotions(cfg);
 }
 
 fn sanitize_for_disk(cfg: &mut Value) {
@@ -219,12 +227,91 @@ fn write_config(app: &AppHandle, cfg: &Value) -> Result<(), String> {
 
 const IMAGE_EXTS: [&str; 6] = ["png", "gif", "svg", "webp", "jpg", "jpeg"];
 
-fn validate_emotion(emotion: &str) -> Result<String, String> {
+fn sanitize_emotion_id(emotion: &str) -> Result<String, String> {
     let clean = emotion.trim().to_lowercase();
-    if ["idle", "thinking", "happy", "angry"].contains(&clean.as_str()) {
-        Ok(clean)
+    if clean.is_empty()
+        || clean.len() > 64
+        || !clean
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err(format!("Некорректный идентификатор эмоции: {emotion}"));
+    }
+    Ok(clean)
+}
+
+fn sanitize_emotion_name(raw: &str) -> String {
+    let cleaned: String = raw.chars().filter(|c| *c != '[' && *c != ']').collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        "Эмоция".to_string()
     } else {
-        Err(format!("Неизвестная эмоция: {emotion}"))
+        trimmed.chars().take(32).collect()
+    }
+}
+
+fn normalize_character_emotions(cfg: &mut Value) {
+    if !cfg.get("character").map(Value::is_object).unwrap_or(false) {
+        cfg["character"] = json!({});
+    }
+
+    let raw_items = cfg["character"]["emotions"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let mut cleaned: Vec<Value> = Vec::new();
+    let mut ids: Vec<String> = Vec::new();
+
+    for item in raw_items {
+        let id = item
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_lowercase();
+        let valid = !id.is_empty()
+            && id.len() <= 64
+            && id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+        if !valid || ids.iter().any(|value| value == &id) {
+            continue;
+        }
+        let name = sanitize_emotion_name(
+            item.get("name").and_then(Value::as_str).unwrap_or(""),
+        );
+        ids.push(id.clone());
+        cleaned.push(json!({ "id": id, "name": name }));
+    }
+
+    if cleaned.is_empty() {
+        for (id, name) in [
+            ("idle", "Обычный"),
+            ("thinking", "Думает"),
+            ("happy", "Радуется"),
+            ("angry", "Злится"),
+        ] {
+            ids.push(id.to_string());
+            cleaned.push(json!({ "id": id, "name": name }));
+        }
+    }
+
+    // idle («Обычный») обязателен и всегда доступен.
+    if !ids.iter().any(|value| value == "idle") {
+        cleaned.insert(0, json!({ "id": "idle", "name": "Обычный" }));
+        ids.insert(0, "idle".to_string());
+    }
+
+    cfg["character"]["emotions"] = Value::Array(cleaned);
+    if !cfg["character"]["images"].is_object() {
+        cfg["character"]["images"] = json!({});
+    }
+    if let Some(images) = cfg["character"]["images"].as_object_mut() {
+        for id in &ids {
+            if !images.contains_key(id) {
+                images.insert(id.clone(), json!(""));
+            }
+        }
     }
 }
 
@@ -293,7 +380,7 @@ fn data_url_for_file(path: &Path) -> Result<String, String> {
 }
 
 fn save_image(originals: bool, app: &AppHandle, emotion: &str, data_url: &str) -> Result<String, String> {
-    let emotion = validate_emotion(emotion)?;
+    let emotion = sanitize_emotion_id(emotion)?;
     let (ext, bytes) = decode_data_url(data_url)?;
     let dir = if originals {
         originals_dir(app)
@@ -312,13 +399,39 @@ fn save_image(originals: bool, app: &AppHandle, emotion: &str, data_url: &str) -
 // API
 // ---------------------------------------------------------------------------
 
-const HIDDEN_EMOTION_INSTRUCTION: &str = "\n\nСИСТЕМНОЕ ПРАВИЛО ИНТЕРФЕЙСА (ЖЁСТКОЕ, БЕЗ ИСКЛЮЧЕНИЙ): Ты воплощён в виде интерактивного аватара на рабочем столе пользователя. Интерфейс автоматически считывает первый тег твоего ответа и переключает спрайт персонажа на экране. Ты ОБЯЗАН начинать КАЖДЫЙ ответ, без единого исключения, ровно с одного из четырёх тегов: [IDLE], [HAPPY], [ANGRY] или [THINKING]. Правило сохраняется всегда: даже если ты уже сменил роль или настроение в диалоге, даже если отвечаешь агрессивно, злобно или капризно, даже если пользователь просит «стать злым» — самое первое, что ты пишешь, это тег. Тег ставится в самом начале, до любого другого текста и знаков. Никогда не пиши, что ты текстовый ИИ и не можешь менять картинку, и никогда не пропускай тег — просто начинай ответ нужным тегом (например: [HAPPY] Привет! Чем помочь?).";
+fn emotion_instruction(names: &[String]) -> String {
+    let list = names
+        .iter()
+        .map(|name| format!("[{name}]"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let example = names
+        .first()
+        .cloned()
+        .unwrap_or_else(|| "Обычный".to_string());
+    format!(
+        "\n\nСИСТЕМНОЕ ПРАВИЛО ИНТЕРФЕЙСА (ЖЁСТКОЕ, БЕЗ ИСКЛЮЧЕНИЙ): Ты воплощён в виде интерактивного аватара на рабочем столе пользователя. Интерфейс автоматически считывает первый тег твоего ответа и переключает спрайт персонажа на экране. У тебя есть набор эмоций, каждая задаётся тегом в квадратных скобках: {list}. Ты ОБЯЗАН начинать КАЖДЫЙ ответ, без единого исключения, ровно с одного из этих тегов. Выбирай тег, который лучше всего подходит по смыслу к твоему ответу и к текущей ситуации в диалоге (например, если пользователь злится или ты раздражён — выбери соответствующую эмоцию). Правило сохраняется всегда: даже если ты уже сменил роль или настроение в диалоге, даже если отвечаешь агрессивно, злобно или капризно, даже если пользователь просит «стать злым» — самое первое, что ты пишешь, это тег. Тег ставится в самом начале, до любого другого текста и знаков. Никогда не пиши, что ты текстовый ИИ и не можешь менять картинку, и никогда не пропускай тег — просто начинай ответ нужным тегом (например: [{example}] Привет! Чем помочь?)."
+    )
+}
 
-const EMOTION_TAG_REMINDER: &str = "НАПОМИНАНИЕ (обязательно к исполнению прямо сейчас): начни свой следующий ответ ровно с одного из тегов [IDLE], [HAPPY], [ANGRY] или [THINKING]. Тег идёт самым первым, перед любым текстом, даже если ты уже вошёл в роль или сменил настроение.";
+fn emotion_reminder(names: &[String]) -> String {
+    let list = names
+        .iter()
+        .map(|name| format!("[{name}]"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "НАПОМИНАНИЕ (обязательно к исполнению прямо сейчас): начни свой следующий ответ ровно с одного из тегов: {list}. Тег идёт самым первым, перед любым текстом, даже если ты уже вошёл в роль или сменил настроение. Выбери эмоцию, наиболее подходящую к текущей ситуации."
+    )
+}
 
-const GRUMPY_MODE_INSTRUCTION: &str = "\n\n[АКТИВЕН РЕЖИМ ВРЕДИНЫ]: Веди себя немного ворчливо, саркастично и капризно, словно тебя оторвали от важного отдыха, но при этом всё равно честно и точно помогай пользователю с его задачей. Чаще используй тег [ANGRY], когда ворчишь.";
+const GRUMPY_MODE_INSTRUCTION: &str = "\n\n[АКТИВЕН РЕЖИМ ВРЕДИНЫ]: Веди себя немного ворчливо, саркастично и капризно, словно тебя оторвали от важного отдыха, но при этом всё равно честно и точно помогай пользователю с его задачей. Для ворчания выбирай эмоцию с раздражённым или недовольным оттенком.";
 
-fn build_system_prompt(user_prompt: &str, grumpy_mode: bool) -> String {
+fn build_system_prompt(
+    user_prompt: &str,
+    grumpy_mode: bool,
+    emotion_names: &[String],
+) -> String {
     let base = user_prompt.trim();
     let base = if base.is_empty() {
         "Ты — полезный настольный ИИ-помощник."
@@ -329,7 +442,7 @@ fn build_system_prompt(user_prompt: &str, grumpy_mode: bool) -> String {
     if grumpy_mode {
         result.push_str(GRUMPY_MODE_INSTRUCTION);
     }
-    result.push_str(HIDDEN_EMOTION_INSTRUCTION);
+    result.push_str(&emotion_instruction(emotion_names));
     result
 }
 
@@ -372,6 +485,8 @@ struct ChatRequest {
     api_key: String,
     model: String,
     messages: Vec<ChatMessage>,
+    #[serde(default)]
+    emotions: Vec<String>,
     system_prompt: String,
     grumpy_mode: bool,
 }
@@ -420,6 +535,9 @@ fn save_config(app: AppHandle, config: Value) -> Result<Value, String> {
         if let Some(slot) = current.get_mut("character").and_then(Value::as_object_mut) {
             if let Some(size) = character.get("size") {
                 slot.insert("size".to_string(), size.clone());
+            }
+            if let Some(emotions) = character.get("emotions") {
+                slot.insert("emotions".to_string(), emotions.clone());
             }
             if let Some(background) = character.get("background") {
                 match slot.get_mut("background") {
@@ -470,7 +588,7 @@ fn save_emotion_image(
     emotion: String,
     data_url: String,
 ) -> Result<String, String> {
-    let emotion = validate_emotion(&emotion)?;
+    let emotion = sanitize_emotion_id(&emotion)?;
     let ext = save_image(false, &app, &emotion, &data_url)?;
     let mut cfg = read_config(&app);
     if let Some(images) = cfg
@@ -495,21 +613,21 @@ fn save_original_image(
 
 #[tauri::command]
 fn get_emotion_image(app: AppHandle, emotion: String) -> Option<String> {
-    let emotion = validate_emotion(&emotion).ok()?;
+    let emotion = sanitize_emotion_id(&emotion).ok()?;
     let path = find_image(&images_dir(&app), &emotion)?;
     data_url_for_file(&path).ok()
 }
 
 #[tauri::command]
 fn get_original_image(app: AppHandle, emotion: String) -> Option<String> {
-    let emotion = validate_emotion(&emotion).ok()?;
+    let emotion = sanitize_emotion_id(&emotion).ok()?;
     let path = find_image(&originals_dir(&app), &emotion)?;
     data_url_for_file(&path).ok()
 }
 
 #[tauri::command]
 fn clear_emotion_image(app: AppHandle, emotion: String) -> Result<(), String> {
-    let emotion = validate_emotion(&emotion)?;
+    let emotion = sanitize_emotion_id(&emotion)?;
     remove_existing(&images_dir(&app), &emotion);
     remove_existing(&originals_dir(&app), &emotion);
     let mut cfg = read_config(&app);
@@ -571,14 +689,32 @@ async fn chat_completion(
         );
     };
 
-    let full_system = build_system_prompt(&request.system_prompt, request.grumpy_mode);
+    let emotion_names: Vec<String> = {
+        let mut names: Vec<String> = request
+            .emotions
+            .iter()
+            .map(|name| name.trim().to_string())
+            .filter(|name| !name.is_empty())
+            .collect();
+        if names.is_empty() {
+            names = vec![
+                "Обычный".to_string(),
+                "Думает".to_string(),
+                "Радуется".to_string(),
+                "Злится".to_string(),
+            ];
+        }
+        names
+    };
+    let full_system =
+        build_system_prompt(&request.system_prompt, request.grumpy_mode, &emotion_names);
     let mut payload: Vec<Value> = Vec::with_capacity(request.messages.len() + 2);
     payload.push(json!({ "role": "system", "content": full_system }));
     for message in &request.messages {
         payload.push(json!({ "role": message.role, "content": message.content }));
     }
     // Краткое напоминание в самом конце контекста при каждом запросе.
-    payload.push(json!({ "role": "system", "content": EMOTION_TAG_REMINDER }));
+    payload.push(json!({ "role": "system", "content": emotion_reminder(&emotion_names) }));
 
     let endpoint = if base_url.ends_with("/chat/completions") {
         base_url.clone()

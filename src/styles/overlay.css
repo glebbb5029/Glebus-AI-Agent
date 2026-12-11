@@ -67,9 +67,9 @@ body.overlay-body {
   width: 40px;
   height: 40px;
   border-radius: 50%;
-  border: 1.5px solid rgba(253, 224, 71, 0.85);
-  background: radial-gradient(circle at 35% 30%, #243247, #101a2b 70%);
-  box-shadow: 0 0 0 6px rgba(250, 204, 21, 0.08), 0 8px 20px rgba(0, 0, 0, 0.4);
+  border: 1.5px solid rgba(201, 177, 132, 0.85);
+  background: radial-gradient(circle at 35% 30%, #2a2136, #191320 70%);
+  box-shadow: 0 0 0 6px rgba(201, 177, 132, 0.08), 0 8px 20px rgba(0, 0, 0, 0.4);
   display: grid;
   place-items: center;
   cursor: pointer;
@@ -86,9 +86,9 @@ body.overlay-body {
 .bulb svg {
   width: 21px;
   height: 21px;
-  stroke: #fde047;
+  stroke: #c9b184;
   stroke-width: 1.7;
-  fill: rgba(253, 224, 71, 0.35);
+  fill: rgba(201, 177, 132, 0.35);
   stroke-linecap: round;
   stroke-linejoin: round;
 }
@@ -102,9 +102,9 @@ body.overlay-body {
 
 @keyframes bulb-pulse {
   0%, 100% {
-    box-shadow: 0 0 0 6px rgba(250, 204, 21, 0.08), 0 8px 20px rgba(0, 0, 0, 0.4);
+    box-shadow: 0 0 0 6px rgba(201, 177, 132, 0.08), 0 8px 20px rgba(0, 0, 0, 0.4);
   }
   50% {
-    box-shadow: 0 0 0 10px rgba(250, 204, 21, 0.14), 0 8px 24px rgba(0, 0, 0, 0.45);
+    box-shadow: 0 0 0 10px rgba(201, 177, 132, 0.14), 0 8px 24px rgba(0, 0, 0, 0.45);
   }
 }

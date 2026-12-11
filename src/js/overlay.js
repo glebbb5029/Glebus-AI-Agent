@@ -3,7 +3,7 @@ import { emitTo, listen } from "@tauri-apps/api/event";
 import { PhysicalPosition } from "@tauri-apps/api/dpi";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
-import { clamp, loadImage, mascotSVG } from "./shared.js";
+import { clamp, loadImage, mascotSVG, normalizeEmotions } from "./shared.js";
 
 const win = getCurrentWindow();
 const stage = document.getElementById("stage");
@@ -15,6 +15,7 @@ const THROW_SPEED_THRESHOLD = 1100;
 const GRAB_PIVOT_Y_RATIO = 0.15;
 
 let config = null;
+let emotions = normalizeEmotions(null);
 let metrics = { size: 160, side: 48, top: 58, bottom: 36, scale: 1, x: 0, y: 0 };
 let scale = window.devicePixelRatio || 1;
 let currentEmotion = "idle";
@@ -63,8 +64,7 @@ async function init() {
     imageCache.clear();
     reportedTop = -1;
     await refreshConfig();
-    await renderEmotion(currentEmotion);
-    await reportSpriteMetrics(currentEmotion);
+    await setEmotion(currentEmotion, 0);
   });
 
   await listen("emotion-changed", (event) => {
@@ -84,7 +84,7 @@ async function init() {
     }
   });
 
-  await setEmotion("idle", 0);
+  await setEmotion(emotions[0]?.id || "idle", 0);
 }
 
 async function refreshConfig() {
@@ -93,6 +93,7 @@ async function refreshConfig() {
   } catch {
     config = null;
   }
+  emotions = normalizeEmotions(config?.character?.emotions);
   try {
     const m = await invoke("apply_overlay_geometry");
     applyMetrics(m);
@@ -127,8 +128,9 @@ async function getEmotionImage(emotion) {
 
 async function renderEmotion(emotion) {
   let data = await getEmotionImage(emotion);
-  if (!data && emotion !== "idle") {
-    data = await getEmotionImage("idle");
+  if (!data) {
+    const idleId = emotions.find((item) => item.id === "idle")?.id;
+    if (idleId && idleId !== emotion) data = await getEmotionImage(idleId);
   }
   if (data) {
     host.innerHTML = `<img src="${data}" alt="${emotion}" draggable="false" />`;
@@ -199,17 +201,17 @@ async function reportSpriteMetrics(emotion = currentEmotion) {
 }
 
 async function setEmotion(emotion, autoResetMs = 2000) {
-  const next = ["idle", "thinking", "happy", "angry"].includes(emotion)
-    ? emotion
-    : "idle";
+  const ids = emotions.map((item) => item.id);
+  const idleId = ids.includes("idle") ? "idle" : ids[0];
+  const next = ids.includes(emotion) ? emotion : idleId;
   clearTimeout(emotionTimer);
   currentEmotion = next;
   await renderEmotion(next);
   await reportSpriteMetrics(next);
 
-  if (next !== "idle" && autoResetMs > 0) {
+  if (next !== idleId && autoResetMs > 0) {
     emotionTimer = setTimeout(() => {
-      setEmotion("idle", 0);
+      setEmotion(idleId, 0);
     }, autoResetMs);
   }
 }

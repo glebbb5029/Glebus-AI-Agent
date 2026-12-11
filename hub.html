@@ -12,9 +12,6 @@
       <header class="topbar">
         <div class="brand">
           <div class="brand-avatar" id="brandAvatar"></div>
-          <div>
-            <h1>Glebus AI-Agent</h1>
-          </div>
         </div>
         <div class="topbar-actions">
           <button class="btn ghost" id="saveBtn">Сохранить</button>
@@ -105,6 +102,10 @@
               <h2>Персонаж и изображения</h2>
             </div>
             <div class="emotion-grid" id="emotionGrid"></div>
+            <div class="emotion-add">
+              <input id="newEmotionName" type="text" maxlength="32" placeholder="Название новой эмоции, например «Грустный»" spellcheck="false" />
+              <button class="btn mini" id="addEmotionBtn" type="button">Добавить эмоцию</button>
+            </div>
 
             <div class="bg-editor">
               <div class="bg-preview-wrap">

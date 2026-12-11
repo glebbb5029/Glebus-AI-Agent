@@ -14,9 +14,9 @@
   gap: 16px;
   padding: 12px 16px;
   margin: 0 -6px 18px;
-  background: rgba(7, 12, 23, 0.82);
+  background: rgba(20, 16, 24, 0.85);
   backdrop-filter: blur(14px);
-  border-bottom: 1px solid rgba(34, 48, 74, 0.7);
+  border-bottom: 1px solid rgba(58, 47, 74, 0.7);
   border-radius: 0 0 14px 14px;
 }
 
@@ -32,8 +32,8 @@
   display: grid;
   place-items: center;
   border-radius: 14px;
-  background: radial-gradient(circle at 30% 20%, rgba(45, 212, 191, 0.28), rgba(14, 165, 233, 0.08));
-  border: 1px solid rgba(45, 212, 191, 0.3);
+  background: radial-gradient(circle at 30% 20%, rgba(138, 107, 176, 0.30), rgba(74, 53, 102, 0.10));
+  border: 1px solid rgba(138, 107, 176, 0.34);
   overflow: hidden;
 }
 
@@ -107,7 +107,7 @@
 .range-row label {
   font-size: 12px;
   font-weight: 600;
-  color: #b9c7db;
+  color: #c9bcd9;
 }
 
 .range-scale {
@@ -124,7 +124,7 @@
 }
 
 .stat {
-  background: #0a1426;
+  background: #191320;
   border: 1px solid var(--border-soft);
   border-radius: 10px;
   padding: 9px 11px;
@@ -163,14 +163,14 @@
 
 .emotion-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
   gap: 12px;
-  margin-bottom: 18px;
+  margin-bottom: 12px;
 }
 
 .emotion-card {
   position: relative;
-  background: #0a1426;
+  background: #1e1728;
   border: 1px solid var(--border);
   border-radius: 14px;
   padding: 10px;
@@ -182,14 +182,14 @@
 }
 
 .emotion-card:hover {
-  border-color: #37507a;
+  border-color: #4a3a5f;
   transform: translateY(-1px);
 }
 
 .emotion-card.active {
-  border-color: rgba(45, 212, 191, 0.75);
-  box-shadow: 0 0 0 3px rgba(45, 212, 191, 0.12);
-  background: #0b1a26;
+  border-color: rgba(138, 107, 176, 0.78);
+  box-shadow: 0 0 0 3px rgba(138, 107, 176, 0.14);
+  background: #241b30;
 }
 
 .emotion-thumb {
@@ -199,12 +199,12 @@
   overflow: hidden;
   display: grid;
   place-items: center;
-  background-color: #0d1728;
+  background-color: #1b1424;
   background-image:
-    linear-gradient(45deg, #142034 25%, transparent 25%),
-    linear-gradient(-45deg, #142034 25%, transparent 25%),
-    linear-gradient(45deg, transparent 75%, #142034 75%),
-    linear-gradient(-45deg, transparent 75%, #142034 75%);
+    linear-gradient(45deg, #251c31 25%, transparent 25%),
+    linear-gradient(-45deg, #251c31 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #251c31 75%),
+    linear-gradient(-45deg, transparent 75%, #251c31 75%);
   background-size: 14px 14px;
   background-position: 0 0, 0 7px, 7px -7px, -7px 0;
 }
@@ -237,6 +237,33 @@
   letter-spacing: 0.4px;
 }
 
+.emotion-name-input {
+  width: 100%;
+  background: #18121f;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 6px 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.emotion-name-input:focus {
+  border-color: rgba(138, 107, 176, 0.65);
+  box-shadow: 0 0 0 3px rgba(138, 107, 176, 0.12);
+}
+
+.emotion-add {
+  display: flex;
+  gap: 8px;
+  align-items: stretch;
+  margin-bottom: 18px;
+}
+
+.emotion-add input {
+  flex: 1;
+}
+
 .emotion-actions {
   display: flex;
   gap: 6px;
@@ -246,6 +273,11 @@
   flex: 1;
   padding: 5px 6px;
   font-size: 11px;
+}
+
+.emotion-actions .remove {
+  flex: 0 0 30px;
+  min-width: 30px;
 }
 
 .bg-editor {
@@ -315,7 +347,7 @@
   display: flex;
   gap: 11px;
   align-items: flex-start;
-  background: #0a1426;
+  background: #1e1728;
   border: 1px solid var(--border-soft);
   border-radius: 12px;
   padding: 13px;

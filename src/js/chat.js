@@ -10,6 +10,7 @@ import {
   clamp,
   formatCost,
   formatTokens,
+  normalizeEmotions,
   parseEmotionTag,
   stripEmotionTag,
 } from "./shared.js";
@@ -176,10 +177,11 @@ function addUserMessage(text) {
   scrollToBottom();
 }
 
-function addAssistantMarkdown(text) {
+function addAssistantMarkdown(text, emotions) {
+  const list = normalizeEmotions(emotions);
   // Гарантированно вырезаем ведущий тег перед рендером Markdown и переключаем эмоцию.
-  const parsed = parseEmotionTag(text);
-  const clean = stripEmotionTag(parsed.text) || parsed.text;
+  const parsed = parseEmotionTag(text, list);
+  const clean = stripEmotionTag(parsed.text, list) || parsed.text;
   // Отправляем эмоцию всегда (включая IDLE), чтобы спрайт не залипал в THINKING.
   emitTo("overlay", "emotion-changed", {
     emotion: parsed.emotion || "idle",
@@ -274,6 +276,7 @@ async function send(text) {
 
   try {
     config = await invoke("load_config");
+    const emotions = normalizeEmotions(config.character?.emotions);
     const limit = clamp(Number(config.api.context_limit) || 16, 2, 64);
     const messages = [...history, { role: "user", content: trimmed }].slice(-limit);
 
@@ -283,13 +286,15 @@ async function send(text) {
         api_key: config.api.api_key || "",
         model: config.api.model,
         messages,
+        emotions: emotions.map((item) => item.name),
         system_prompt: config.persona.system_prompt || "",
         grumpy_mode: Boolean(config.persona.grumpy_mode),
       },
     });
 
-    const parsed = parseEmotionTag(result?.content || "");
-    const clean = stripEmotionTag(parsed.text) || "(Модель вернула пустой ответ)";
+    const parsed = parseEmotionTag(result?.content || "", emotions);
+    const clean =
+      stripEmotionTag(parsed.text, emotions) || "(Модель вернула пустой ответ)";
 
     history.push({ role: "user", content: trimmed });
     history.push({ role: "assistant", content: clean });
@@ -299,7 +304,7 @@ async function send(text) {
 
     typing.remove();
     // addAssistantMarkdown сам гарантированно вырежет тег и переключит эмоцию overlay.
-    addAssistantMarkdown(result?.content || clean);
+    addAssistantMarkdown(result?.content || clean, emotions);
 
     const session = await invoke("add_session_usage", {
       inputTokens: Number(result?.inputTokens) || 0,
