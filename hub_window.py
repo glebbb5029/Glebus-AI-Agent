@@ -262,6 +262,7 @@ class HubWindow(QMainWindow):
 
     settings_changed = pyqtSignal()
     launch_pet_requested = pyqtSignal()
+    hide_all_pets_requested = pyqtSignal()
     exit_requested = pyqtSignal()
 
     def __init__(self, config: ConfigManager, parent: QWidget | None = None) -> None:
@@ -450,6 +451,36 @@ class HubWindow(QMainWindow):
             "color: #94A3B8; font-size: 12px; border: none; background: transparent;"
         )
         footer_layout.addWidget(self._session_stats_lbl, stretch=1)
+
+        self._remove_pets_btn = QPushButton("Убрать всех агентов")
+        self._remove_pets_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._remove_pets_btn.setMinimumHeight(40)
+        self._remove_pets_btn.setToolTip(
+            "Скрыть всех присутствующих на рабочем столе агентов и пузыри раздумий"
+        )
+        self._remove_pets_btn.setStyleSheet(
+            """
+            QPushButton {
+                background-color: #2A1620;
+                color: #FCA5A5;
+                border: 1px solid #7F1D1D;
+                border-radius: 10px;
+                padding: 8px 16px;
+                font-size: 13px;
+                font-weight: 600;
+            }
+            QPushButton:hover {
+                background-color: #3F1D2B;
+                border-color: #B91C1C;
+                color: #FECACA;
+            }
+            QPushButton:pressed {
+                background-color: #501B28;
+            }
+            """
+        )
+        self._remove_pets_btn.clicked.connect(self.hide_all_pets_requested.emit)
+        footer_layout.addWidget(self._remove_pets_btn)
 
         self._launch_btn = QPushButton("Запустить помощника на рабочий стол")
         self._launch_btn.setCursor(Qt.CursorShape.PointingHandCursor)
