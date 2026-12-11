@@ -335,22 +335,42 @@ function bindBulb() {
 }
 
 function pivot() {
-  return { x: metrics.side + metrics.size / 2, y: metrics.top + metrics.size * GRAB_PIVOT_Y_RATIO };
+  // Точка захвата/вращения — верх хитбокса текущей эмоции, а не середина окна:
+  // перетаскивание ощущается за видимую «макушку», даже если авто-хитбокс обрезан.
+  return { x: metrics.side + metrics.size / 2, y: spriteHitboxTopLogical() + (activeHitbox?.top !== undefined ? 0 : metrics.size * GRAB_PIVOT_Y_RATIO) };
+}
+
+function pointInHitbox(clientX, clientY) {
+  const hb = spriteHitboxHorizontalLogical();
+  const top = spriteHitboxTopLogical();
+  const bottom = spriteBottomOffsetLogical();
+  return clientX >= hb.left && clientX <= hb.right && clientY >= top && clientY <= bottom;
 }
 
 function bindDrag() {
-  host.addEventListener("pointerdown", onPointerDown);
+  // Слушаем pointerdown на всём окне: клик засчитывается только внутри хитбокса (pointInHitbox).
+  // Stage/anchor/host при этом pointer-events:none всегда — прозрачная область окна
+  // пропускает клики дальше в Windows, а не перехватывает их (WebView2 hit-test).
+  window.addEventListener("pointerdown", onPointerDown);
   window.addEventListener("pointermove", onPointerMove);
   window.addEventListener("pointerup", onPointerUp);
   window.addEventListener("pointercancel", onPointerUp);
-  host.addEventListener("contextmenu", (event) => { event.preventDefault(); invoke("show_hub").catch(() => {}); });
+  window.addEventListener("contextmenu", (event) => {
+    if (!pointInHitbox(event.clientX, event.clientY)) return;
+    event.preventDefault(); invoke("show_hub").catch(() => {});
+  });
 }
 
 function onPointerDown(event) {
   if (event.button !== 0) return;
+  // Клик вне хитбокса игнорируем полностью — прозрачные поля окна кликабельны для окон под ним.
+  // Исключение: лампочка буфера (.bulb) — она сидит над хитбоксом и должна быть кликабельной.
+  const onBulb = event.target && (event.target === bulb || bulb.contains(event.target));
+  if (!onBulb && !pointInHitbox(event.clientX, event.clientY)) return;
+  if (onBulb) return; // обработчик клика лампочки сделает всё сам
   event.preventDefault();
   pointerId = event.pointerId;
-  try { host.setPointerCapture(pointerId); } catch {}
+  try { window.setPointerCapture?.(pointerId); } catch {}
   dragging = true; flying = false; landedAngryPending = false;
   dragMoved = false;
   pressX = event.screenX; pressY = event.screenY;
@@ -466,7 +486,7 @@ function tick(now) {
     const hb = spriteHitboxHorizontalLogical();
 
     // Стены монитора: отталкивается ВИДИМЫЙ хитбокс, а не прозрачные поля окна —
-    // персонаж может частично уехать за край прозрачной частью картинки.
+    // агент может частично уехать за край прозрачной частью картинки.
     if (monitorBounds) {
       const wallL = monitorBounds.x;
       const wallR = monitorBounds.x + monitorBounds.w;

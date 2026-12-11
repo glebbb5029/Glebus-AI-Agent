@@ -23,7 +23,10 @@ body.overlay-body {
   top: var(--pad-top, 58px);
   width: var(--pet-size, 160px);
   height: var(--pet-size, 160px);
-  pointer-events: auto;
+  /* Клики обрабатывает stage с проверкой pointInHitbox — вся прозрачная область окна
+     должна пропускать события дальше, иначе окно перекрывает приложения под собой
+     на площади в 1.5–2 раза больше картинки. */
+  pointer-events: none;
 }
 
 .sprite-rotate {
@@ -40,6 +43,9 @@ body.overlay-body {
   place-items: center;
   cursor: grab;
   touch-action: none;
+  /* pointer-events управляется из overlay.js по текущему хитбоксу:
+     вне видимой картинки клики проходят сквозь окно к приложениям под ним. */
+  pointer-events: none;
 }
 
 .sprite-host.dragging {

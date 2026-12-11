@@ -103,7 +103,7 @@ function renderAgent() {
   if (UI.agentName) UI.agentName.textContent = name;
   const a = normalizeAppearance(config?.appearance);
   if (UI.agentDot) UI.agentDot.style.background = a.accent;
-  if (UI.emptyText) UI.emptyText.textContent = `Привет! Я ${name}. Спросите что-нибудь — персонаж отреагирует эмоцией.`;
+  if (UI.emptyText) UI.emptyText.textContent = `Привет! Я ${name}. Спросите что-нибудь — агент отреагирует эмоцией.`;
 }
 
 function renderModel() {
@@ -315,14 +315,37 @@ function topicLikelyChanged(title, userText) {
 
 async function renameCurrentChat() {
   if (!currentChat?.id) return;
-  const title = (UI.chatTitleInput?.value || "").trim().slice(0, 80);
+  const title = (UI.chatTitleInput?.value || "").trim().replace(/\s+/g, " ").slice(0, 80);
   if (!title) { UI.chatTitleInput.value = currentChat.title || "Новый диалог"; return; }
   try {
     const updated = await invoke("rename_chat", { chatId: currentChat.id, title });
     currentChat = { ...updated, titleManuallySet: true };
+    if (UI.chatTitleInput) UI.chatTitleInput.value = currentChat.title;
     chats = chats.map((c) => (c.id === updated.id ? currentChat : c));
     renderChatsList();
-  } catch {}
+    emitTo("hub", "chats-changed", {}).catch(() => {});
+  } catch (e) {
+    // Не глотаем ошибку молча — показываем её в чате, чтобы было видно, что переименовать не удалось.
+    addErrorMessage(`Не удалось переименовать диалог: ${e}`);
+  }
+}
+
+function detectRenameRequest(text) {
+  const t = String(text || "").toLowerCase();
+  // Просьбы вида «поменяй название», «переименуй диалог», «назови диалог ...» обрабатываются локально:
+  // модель не умеет писать в UI, она только предлагает варианты текстом (см. скриншот бага).
+  const patterns = [
+    /переименуй(?:\s+этот)?(?:\s+диалог|\s+чат)?\s*(?:в|на|:)?\s*(.+)/i,
+    /поменяй\s+(?:название|заголовок)(?:\s+этого)?(?:\s+диалога|\s+чата)?\s*(?:в|на|:)?\s*(.+)/i,
+    /смени\s+(?:название|заголовок)(?:\s+этого)?(?:\s+диалога|\s+чата)?\s*(?:в|на|:)?\s*(.+)/i,
+    /назови\s+(?:этот\s+)?(?:диалог|чат)\s+(.+)/i,
+    /название\s+(?:диалога|чата)\s*(?:—|:|-)?\s*(.+)/i,
+  ];
+  for (const re of patterns) {
+    const m = t.match(re);
+    if (m && m[1] && m[1].trim().length >= 2) return m[1].trim().replace(/["«»]/g, "").replace(/\.$/, "").trim();
+  }
+  return null;
 }
 
 async function persistCurrent(extra = {}) {
@@ -477,6 +500,33 @@ async function send(text) {
   if (!trimmed || busy) return;
   setBusy(true);
   const chat = await ensureCurrentChat();
+
+  // Локальная команда переименования: если пользователь просит переименовать диалог —
+  // применяем прямо здесь, а модели подсовываем короткую системную подсказку, чтобы она
+  // не отвечала «не могу» и не угадывала варианты вместо действия.
+  const renameTarget = detectRenameRequest(trimmed);
+  if (renameTarget) {
+    const title = renameTarget.replace(/\s+/g, " ").slice(0, 80) || "Новый диалог";
+    addUserMessage(trimmed);
+    UI.input.value = "";
+    autoResizeInput();
+    try {
+      const updated = await invoke("rename_chat", { chatId: currentChat.id, title });
+      currentChat = { ...updated, titleManuallySet: true };
+      if (UI.chatTitleInput) UI.chatTitleInput.value = currentChat.title;
+      chats = chats.map((c) => (c.id === updated.id ? currentChat : c));
+      renderChatsList();
+      emitTo("hub", "chats-changed", {}).catch(() => {});
+      addAssistantMessage(`Готово — диалог теперь называется «${currentChat.title}».`, []);
+    } catch (e) {
+      addErrorMessage(`Не удалось переименовать диалог: ${e}`);
+    }
+    setBusy(false);
+    UI.input.focus();
+    return;
+  }
+
+  const vagueRename = /переимен|название.{0,20}диалог|поменяй.{0,20}название|смени.{0,20}название/i.test(trimmed);
   addUserMessage(trimmed);
   UI.input.value = "";
   autoResizeInput();
@@ -491,6 +541,18 @@ async function send(text) {
     const limit = clamp(Number(config.api.context_limit) || 16, 2, 64);
     const prior = historyOf(chat).filter((m) => ["user", "assistant"].includes(m.role));
     const messages = [...prior, { role: "user", content: trimmed }].slice(-limit);
+    // Если пользователь туманно попросил переименовать без нового названия — подсказываем модели,
+    // что переименованием занимается интерфейс по полю заголовка над чатом, и предлагать варианты нужно
+    // только если он прямо об этом попросит; название из следующего сообщения применит локальный обработчик выше.
+    if (vagueRename) {
+      messages.push({
+        role: "system",
+        content:
+          "Пользователь просит переименовать этот диалог, но не указал новое название. " +
+          "Не говори, что не можешь переименовать. Кратко скажи, что название меняется в поле заголовка над чатом, " +
+          "и попроси прислать новое название одним сообщением — интерфейс применит его сам.",
+      });
+    }
 
     const result = await invoke("chat_completion", {
       request: {

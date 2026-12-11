@@ -467,6 +467,25 @@
   background: rgba(20, 16, 24, 0.92);
   border-right: 1px solid rgba(58, 47, 74, 0.7);
 }
+/* Левая панель никогда не скроллится: фиксирована по viewport, правая колонка скроллит страницу сама. */
+.rail-fixed {
+  position: fixed;
+  left: 0; top: 0;
+  width: 196px; height: 100dvh;
+  overflow: hidden;
+  z-index: 30;
+}
+.hub-shell { padding-left: 214px; }
+.rail-version {
+  margin-left: 6px;
+  font-size: 10px; font-weight: 700; letter-spacing: .04em;
+  color: var(--muted);
+  background: rgba(138, 107, 176, 0.16);
+  border: 1px solid rgba(138, 107, 176, 0.35);
+  border-radius: 999px;
+  padding: 1px 7px;
+  white-space: nowrap;
+}
 .rail-brand { display: flex; justify-content: center; padding: 4px 0 12px; }
 .rail-icon svg { width: 20px; height: 20px; display: block; margin: 0 auto; }
 .rail-btn {
@@ -528,12 +547,14 @@
 
 @media (max-width: 1080px) {
   .hub-shell { grid-template-columns: 160px minmax(0, 1fr); }
+  .rail-fixed { width: 160px; }
+  .hub-shell { padding-left: 178px; }
   .editor-layout { grid-template-columns: 1fr; }
   .dialogs-stats { grid-template-columns: repeat(2, 1fr); }
   .appearance-grid, .launch-row { grid-template-columns: 1fr; }
 }
 @media (max-width: 720px) {
-  .hub-shell { grid-template-columns: 1fr; padding-right: 12px; }
+  .hub-shell { grid-template-columns: 1fr; padding-right: 12px; padding-left: 0; }
   .rail { position: static; height: auto; flex-direction: row; flex-wrap: wrap; }
   .rail-brand { display: none; }
   .rail-spacer { display: none; }

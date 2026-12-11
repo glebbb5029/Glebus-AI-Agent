@@ -514,6 +514,7 @@ fn normalize_chat_value(raw: &Value) -> Option<Value> {
         "id": id,
         "agentId": agent_id,
         "title": title,
+        "titleManuallySet": raw.get("titleManuallySet").and_then(Value::as_bool).unwrap_or(false),
         "messages": messages,
         "inputTokens": raw.get("inputTokens").and_then(Value::as_u64).unwrap_or(0),
         "outputTokens": raw.get("outputTokens").and_then(Value::as_u64).unwrap_or(0),
@@ -1233,6 +1234,7 @@ fn rename_chat(app: AppHandle, chat_id: String, title: String) -> Result<Value, 
     for chat in &mut chats {
         if chat.get("id").and_then(Value::as_str).map(|v| v == chat_id).unwrap_or(false) {
             chat["title"] = json!(title.clone());
+            chat["titleManuallySet"] = json!(true);
             chat["updated_at"] = json!(now_ms());
             found = normalize_chat_value(chat);
         }
@@ -1669,7 +1671,20 @@ fn stop_instance_impl(app: &AppHandle, instance_id: &str) -> Result<(), String> 
 }
 
 fn list_instances_impl(app: &AppHandle) -> Vec<String> {
-    let mut ids: Vec<String> = app.state::<AppState>().instances.lock().map(|m| m.keys().cloned().collect()).unwrap_or_default();
+    // Истинный «запущен» = окно оверлея реально существует и видимо.
+    // Реестр инстансов сам по себе может содержать записи от ensure_*_windows
+    // (создание скрытых окон для чата/трея), которые в хабе ошибочно показывались запущенными.
+    let mut ids: Vec<String> = Vec::new();
+    if let Ok(map) = app.state::<AppState>().instances.lock() {
+        for id in map.keys() {
+            let label = overlay_label(id);
+            if let Some(w) = app.get_webview_window(&label) {
+                if w.is_visible().unwrap_or(false) {
+                    ids.push(id.clone());
+                }
+            }
+        }
+    }
     ids.sort();
     ids
 }

@@ -138,10 +138,10 @@ const images = {};
 // ---------------------------------------------------------------------------
 
 const TAB_META = {
-  agents: ["Персонажи", "Управление персонажами и их процессами"],
-  launch: ["Запуск", "Старт нового персонажа — с историей или с чистого листа"],
+  agents: ["Агенты", "Управление агентами и их процессами"],
+  launch: ["Запуск", "Старт нового агента — с историей или с чистого листа"],
   dialogs: ["Диалоги", "История переписок и статистика по токенам"],
-  editor: ["Редактор персонажа", "Внешность, эмоции, характер и подключение API"],
+  editor: ["Редактор агента", "Внешность, эмоции, характер и подключение API"],
   appearance: ["Персонализация", "Цвета, темы, размеры и расположение пузырей"],
 };
 
@@ -538,7 +538,7 @@ async function commitHitbox(box, { applyAll } = {}) {
     delete agent.background.crop[activeEmotion];
   }
   syncHitboxSliders(normalized);
-  if (UI.hitboxState) UI.hitboxState.textContent = applyAll ? "общий (для всех)" : normalized ? "обрезан" : "авто";
+  if (UI.hitboxState) UI.hitboxState.textContent = applyAll ? "для всех эмоций" : normalized ? "обрезан" : "авто";
   drawHitboxFrame();
   await saveConfig(true);
   await emitTo(`ov-${editingAgentId}`, "config-changed").catch(() => {});
@@ -555,7 +555,7 @@ function updateHitboxUiFromStored() {
   const isAll = Boolean(bg.crop_all);
   if (UI.hitboxApplyAll) UI.hitboxApplyAll.checked = isAll;
   syncHitboxSliders(custom);
-  if (UI.hitboxState) UI.hitboxState.textContent = isAll ? "общий (для всех)" : custom ? `обрезан: ${boxToPctLabel(custom)}` : "авто";
+  if (UI.hitboxState) UI.hitboxState.textContent = isAll ? "для всех эмоций" : custom ? "обрезан" : "авто";
   drawHitboxFrame();
 }
 
@@ -577,10 +577,6 @@ function drawHitboxFrame() {
   frame.style.top = `${(y / hostEl.clientHeight) * 100}%`;
   frame.style.width = `${(w / hostEl.clientWidth) * 100}%`;
   frame.style.height = `${(h / hostEl.clientHeight) * 100}%`;
-  const label = document.createElement("span");
-  label.className = "hitbox-label";
-  label.textContent = custom ? `хитбокс ${boxToPctLabel(custom)}` : "авто по альфе";
-  frame.appendChild(label);
   for (const corner of ["tl", "tr", "bl", "br"]) {
     const handle = document.createElement("div");
     handle.className = `hitbox-corner ${corner}`;
@@ -650,10 +646,6 @@ function drawHitboxFrameFromDrag(box) {
   frame.style.top = `${(y / hostEl.clientHeight) * 100}%`;
   frame.style.width = `${(w / hostEl.clientWidth) * 100}%`;
   frame.style.height = `${(h / hostEl.clientHeight) * 100}%`;
-  const label = document.createElement("span");
-  label.className = "hitbox-label";
-  label.textContent = `хитбокс ${boxToPctLabel(box)}`;
-  frame.appendChild(label);
   for (const corner of ["tl", "tr", "bl", "br"]) {
     const handle = document.createElement("div");
     handle.className = `hitbox-corner ${corner}`;
@@ -737,7 +729,7 @@ export function hasTransparentPerimeter(imageData) {
 
 /**
  * Scanline Flood Fill от периметра. Заполняет только внешнюю рамку шириной
- * bandPx и останавливается на контуре персонажа. Уже прозрачные пиксели
+ * bandPx и останавливается на контуре агента. Уже прозрачные пиксели
  * не участвуют в заливке.
  */
 export function floodFillFromEdges(data, width, height, keyRgb, maxDistSq, bandPx) {
@@ -1259,7 +1251,7 @@ function renderAgentSelects() {
     const prev = select.value;
     select.innerHTML = "";
     if (withAll) {
-      const o = document.createElement("option"); o.value = "all"; o.textContent = "Все персонажи"; select.appendChild(o);
+      const o = document.createElement("option"); o.value = "all"; o.textContent = "Все агенти"; select.appendChild(o);
     }
     for (const a of agents) {
       const o = document.createElement("option"); o.value = a.id; o.textContent = a.name || a.id; select.appendChild(o);
@@ -1292,9 +1284,9 @@ function agentNameTaken(name, exceptId) {
 }
 
 async function createAgent(name) {
-  const clean = normalizeAgentName(name) || `Персонаж ${(config?.agents?.length || 0) + 1}`;
+  const clean = normalizeAgentName(name) || `Агент ${(config?.agents?.length || 0) + 1}`;
   if (agentNameTaken(clean)) {
-    showToast(`Персонаж с именем «${clean}» уже istnieje — выберите другое имя`, true);
+    showToast(`Агент с именем «${clean}» уже istnieje — выберите другое имя`, true);
     return;
   }
   const base = agentById(editingAgentId) || config?.agents?.[0];
@@ -1317,15 +1309,15 @@ async function createAgent(name) {
   renderSizePreview();
   await renderBackgroundPreview();
   renderAgentsList();
-  showToast(`Персонаж «${clean}» создан`);
+  showToast(`Агент «${clean}» создан`);
 }
 
 async function deleteEditingAgent() {
   const agents = config?.agents || [];
-  if (agents.length <= 1) { showToast("Нельзя удалить последнего персонажа", true); return; }
+  if (agents.length <= 1) { showToast("Нельзя удалить последнего агента", true); return; }
   const victim = agentById(editingAgentId);
   if (!victim) return;
-  if (!confirm(`Удалить персонажа «${victim.name}»? Его чаты останутся в истории, но сам профиль будет удалён.`)) return;
+  if (!confirm(`Удалить агента «${victim.name}»? Его чаты останутся в истории, но сам профиль будет удалён.`)) return;
   if (isRunning(victim.id)) { try { await invoke("stop_agent", { agentId: victim.id }); } catch {} }
   config.agents = agents.filter((a) => a.id !== victim.id);
   editingAgentId = config.agents[0].id;
@@ -1335,7 +1327,7 @@ async function deleteEditingAgent() {
   renderSizePreview();
   await renderBackgroundPreview();
   await refreshRunning();
-  showToast(`Персонаж «${victim.name}» удалён`);
+  showToast(`Агент «${victim.name}» удалён`);
 }
 
 function renderAgentsList() {
@@ -1407,7 +1399,7 @@ async function launchAgent(agentId, mode) {
     }
     await invoke("launch_agent", { agentId: id });
     await refreshRunning();
-    showToast(`Персонаж «${agentById(id)?.name || id}» запущен`);
+    showToast(`Агент «${agentById(id)?.name || id}» запущен`);
   } catch (e) { showToast(`Не удалось запустить: ${e}`, true); }
 }
 
@@ -1444,7 +1436,7 @@ function renderDialogs() {
     mainEl.append(t, sub);
     const acts = document.createElement("div"); acts.className = "dialog-row-actions";
     const openBtn = mkBtn("Открыть", "mini ghost", async () => {
-      // Открываем чат именно этого персонажа; чат сам подхватит last_chat из конфига после save_chat в нём — здесь просто показываем окно.
+      // Открываем чат именно этого агента; чат сам подхватит last_chat из конфига после save_chat в нём — здесь просто показываем окно.
       config.agents = (config.agents || []).map((a) => a.id === (chat.agentId || "main") ? { ...a, last_chat_id: chat.id } : a);
       await invoke("save_config", { config }).catch(() => {});
       await invoke("launch_agent", { agentId: chat.agentId || "main" }).catch(() => {});
@@ -1522,7 +1514,7 @@ function bindEvents() {
       try { await invoke("launch_agent", { agentId: a.id }); } catch {}
     }
     await refreshRunning();
-    showToast("Запущены все персонажи");
+    showToast("Запущены все агенти");
   });
   UI.refreshDialogsBtn?.addEventListener("click", () => loadDialogs());
   UI.dialogsAgentFilter?.addEventListener("change", renderDialogs);
@@ -1539,7 +1531,7 @@ function bindEvents() {
     const agent = agentById(editingAgentId);
     if (!agent || !name) return;
     if (agentNameTaken(name, agent.id)) {
-      showToast(`Персонаж с именем «${name}» уже существует — выберите другое имя`, true);
+      showToast(`Агент с именем «${name}» уже существует — выберите другое имя`, true);
       UI.editorAgentName.value = agent.name;
       return;
     }
@@ -1547,7 +1539,7 @@ function bindEvents() {
     await saveConfig(true);
     renderAgentSelects();
     renderAgentsList();
-    showToast(`Персонаж переименован в «${name}»`);
+    showToast(`Агент переименован в «${name}»`);
   });
   UI.deleteAgentBtn?.addEventListener("click", deleteEditingAgent);
 
@@ -1662,7 +1654,7 @@ function bindEvents() {
   UI.hitboxAutoBtn?.addEventListener("click", async () => {
     const box = previewState?.autoBox || null;
     await commitHitbox(box, { applyAll: Boolean(UI.hitboxApplyAll?.checked) });
-    showToast(box ? `Авто-хитбокс по альфе: ${boxToPctLabel(box)}` : "Авто-хитбокс не определён — оставлен автоматический замер в оверлее");
+    showToast(box ? "Авто-хитбокс по альфе сохранён" : "Авто-хитбокс не определён — оставлен автоматический замер в оверлее");
   });
   UI.hitboxResetBtn?.addEventListener("click", async () => {
     await commitHitbox(null, { applyAll: Boolean(UI.hitboxApplyAll?.checked) });

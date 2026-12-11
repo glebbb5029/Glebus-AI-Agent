@@ -9,12 +9,12 @@
   </head>
   <body>
     <div class="app hub-shell">
-      <nav class="rail" aria-label="Разделы">
-        <button class="rail-btn active" data-tab="agents" type="button">
-          <span class="rail-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.2"/><path d="M3.5 19c.6-3 2.8-4.5 5.5-4.5S13.9 16 14.5 19"/><circle cx="17" cy="9" r="2.4"/><path d="M16.5 14.7c2 .3 3.4 1.7 4 4.3"/></svg></span><span>Персонажи</span>
-        </button>
+      <nav class="rail rail-fixed" aria-label="Разделы">
         <button class="rail-btn" data-tab="launch" type="button">
           <span class="rail-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4.5v15l13-7.5-13-7.5Z"/></svg></span><span>Запуск</span>
+        </button>
+        <button class="rail-btn active" data-tab="agents" type="button">
+          <span class="rail-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.2"/><path d="M3.5 19c.6-3 2.8-4.5 5.5-4.5S13.9 16 14.5 19"/><circle cx="17" cy="9" r="2.4"/><path d="M16.5 14.7c2 .3 3.4 1.7 4 4.3"/></svg></span><span>Агенты</span>
         </button>
         <button class="rail-btn" data-tab="dialogs" type="button">
           <span class="rail-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5c-1.5 0-3-.4-4.2-1.1L3 20l1.1-5.3A8.5 8.5 0 1 1 21 11.5Z"/><path d="M8.5 10.5h7M8.5 13.5h4.5"/></svg></span><span>Диалоги</span>
@@ -27,32 +27,32 @@
         </button>
         <div class="rail-spacer"></div>
         <button class="rail-btn danger" id="exitBtn" type="button" title="Выход">
-          <span class="rail-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v8"/><path d="M6.3 6.5a7 7 0 1 0 11.4 0"/></svg></span><span>Выход</span>
+          <span class="rail-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v8"/><path d="M6.3 6.5a7 7 0 1 0 11.4 0"/></svg></span><span class="rail-exit-text">Выход <span class="rail-version" id="railVersion">v1.2.3</span></span>
         </button>
       </nav>
 
       <div class="hub-main">
         <header class="topbar">
           <div class="topbar-title">
-            <h2 id="tabTitle">Персонажи</h2>
-            <small id="tabSubtitle" class="muted">Управление персонажами и их процессами</small>
+            <h2 id="tabTitle">Агенты</h2>
+            <small id="tabSubtitle" class="muted">Управление агентами и их процессами</small>
           </div>
           <div class="topbar-actions">
             <button class="btn ghost" id="saveBtn">Сохранить</button>
           </div>
         </header>
 
-        <!-- Вкладка: Персонажи -->
+        <!-- Вкладка: Агенты -->
         <section class="tab-panel active" data-panel="agents">
           <section class="card">
             <div class="card-head">
-              <h2>Персонажи</h2>
+              <h2>Агенты</h2>
               <span class="pill" id="agentsCount">0</span>
             </div>
-            <p class="hint">Каждый персонаж — отдельный процесс на экране со своим чатом и историей. Зелёная точка — сейчас запущен.</p>
+            <p class="hint">Каждый агент — отдельный процесс на экране со своим чатом и историей. Зелёная точка — сейчас запущен.</p>
             <div class="emotion-add" style="margin-top:12px">
-              <input id="newAgentName" type="text" maxlength="48" placeholder="Имя нового персонажа, например «Нейро»" spellcheck="false" />
-              <button class="btn mini" id="addAgentBtn" type="button">Создать персонажа</button>
+              <input id="newAgentName" type="text" maxlength="48" placeholder="Имя нового агента, например «Нейро»" spellcheck="false" />
+              <button class="btn mini" id="addAgentBtn" type="button">Создать агента</button>
             </div>
             <div class="agents-list" id="agentsList"></div>
           </section>
@@ -72,11 +72,11 @@
         <!-- Вкладка: Запуск -->
         <section class="tab-panel" data-panel="launch">
           <section class="card">
-            <div class="card-head"><h2>Запустить персонажа</h2></div>
-            <p class="hint">Новый инстанс стартует с последним диалогом этого персонажа — контекст подхватывается автоматически, если выбрать «С историей».</p>
+            <div class="card-head"><h2>Запустить агента</h2></div>
+            <p class="hint">Новый инстанс стартует с последним диалогом этого агента — контекст подхватывается автоматически, если выбрать «С историей».</p>
             <div class="launch-row">
               <label class="field grow">
-                <span>Персонаж</span>
+                <span>Агент</span>
                 <select id="launchAgentSelect"></select>
               </label>
               <label class="field">
@@ -104,7 +104,7 @@
             <div class="card-head">
               <h2>Диалоги и статистика</h2>
               <div class="head-actions">
-                <select id="dialogsAgentFilter" title="Фильтр по персонажу"></select>
+                <select id="dialogsAgentFilter" title="Фильтр по агенту"></select>
                 <button class="btn mini ghost" id="refreshDialogsBtn">Обновить</button>
               </div>
             </div>
@@ -118,7 +118,7 @@
           </section>
         </section>
 
-        <!-- Вкладка: Редактор персонажа -->
+        <!-- Вкладка: Редактор агента -->
         <section class="tab-panel" data-panel="editor">
           <div class="editor-layout">
             <aside class="editor-side">
@@ -132,26 +132,26 @@
                   <div class="size-preview" id="sizePreviewHost"></div>
                 </div>
                 <div class="range-row">
-                  <label for="sizeSlider">Размер персонажа</label>
+                  <label for="sizeSlider">Размер агента</label>
                   <input id="sizeSlider" type="range" min="80" max="350" step="1" value="160" />
                   <div class="range-scale"><span>80</span><span>350</span></div>
                 </div>
               </section>
               <section class="card">
-                <div class="card-head"><h2>Редактируемый персонаж</h2></div>
+                <div class="card-head"><h2>Редактируемый агент</h2></div>
                 <label class="field">
-                  <span>Персонаж</span>
+                  <span>Агент</span>
                   <select id="editorAgentSelect"></select>
                 </label>
                 <label class="field" style="margin-top:10px">
-                  <span>Имя персонажа</span>
+                  <span>Имя агента</span>
                   <input id="editorAgentName" type="text" maxlength="48" spellcheck="false" />
                 </label>
                 <div class="editor-name-actions">
                   <button class="btn mini" id="renameAgentBtn" type="button">Переименовать</button>
-                  <button class="btn mini danger-icon" id="deleteAgentBtn" type="button">Удалить персонажа</button>
+                  <button class="btn mini danger-icon" id="deleteAgentBtn" type="button">Удалить агента</button>
                 </div>
-                <p class="hint">Это имя показывается вместо «Glebus» в чате персонажа, в трее и в списке запущенных.</p>
+                <p class="hint">Это имя показывается вместо «Glebus» в чате агента, в трее и в списке запущенных.</p>
               </section>
             </aside>
 
@@ -200,7 +200,7 @@
               </section>
 
               <section class="card" id="characterCard">
-                <div class="card-head"><h2>Персонаж и изображения</h2></div>
+                <div class="card-head"><h2>Агент и изображения</h2></div>
                 <div class="emotion-grid" id="emotionGrid"></div>
                 <div class="emotion-add">
                   <input id="newEmotionName" type="text" maxlength="32" placeholder="Название новой эмоции, например «Грустный»" spellcheck="false" />
@@ -255,14 +255,14 @@
                       </div>
                       <p class="hint" style="margin-bottom:8px">
                         По умолчанию хитбокс считается сам по непрозрачным пикселям картинки — отталкивание от пола и стен
-                        идёт от видимого персонажа, а не от прозрачных полей. Здесь можно вручную обрезать края:
+                        идёт от видимого агента, а не от прозрачных полей. Здесь можно вручную обрезать края:
                         тяните углы рамки на превью или двигайте ползунки. Изменения применяются к выбранной эмоции;
                         «для всех эмоций» задаёт общий хитбокс агента.
                       </p>
                       <div class="hitbox-modes">
                         <label class="check-row compact">
                           <input id="hitboxApplyAll" type="checkbox" />
-                          <span><b>Для всех эмоций</b> этого персонажа</span>
+                          <span><b>Для всех эмоций</b> этого агента</span>
                         </label>
                         <div class="hitbox-actions">
                           <button class="btn mini ghost" id="hitboxAutoBtn" type="button">Авто (по альфе)</button>
@@ -304,7 +304,7 @@
                   <input id="clipboardToggle" type="checkbox" />
                   <span>
                     <b>Мониторинг буфера обмена</b><br />
-                    Показывать лампочку над персонажем при копировании текста. Выключено по умолчанию.
+                    Показывать лампочку над агентом при копировании текста. Выключено по умолчанию.
                   </span>
                 </label>
                 <ul class="privacy-list">
@@ -340,7 +340,7 @@
                 <label class="field"><span>Текст</span><div class="color-row"><input type="color" id="appearanceText" /><code id="appearanceTextHex"></code></div></label>
                 <label class="field"><span>Фон чата</span><div class="color-row"><input type="color" id="appearanceChatBg" /><code id="appearanceChatBgHex"></code></div></label>
                 <label class="field"><span>Мои пузыри</span><div class="color-row"><input type="color" id="appearanceChatUser" /><code id="appearanceChatUserHex"></code></div></label>
-                <label class="field"><span>Пузыри персонажа</span><div class="color-row"><input type="color" id="appearanceChatAssistant" /><code id="appearanceChatAssistantHex"></code></div></label>
+                <label class="field"><span>Пузыри агента</span><div class="color-row"><input type="color" id="appearanceChatAssistant" /><code id="appearanceChatAssistantHex"></code></div></label>
               </div>
             </div>
           </section>
@@ -349,7 +349,7 @@
             <div class="card-head"><h2>Расположение и размеры</h2></div>
             <div class="grid two">
               <label class="field">
-                <span>Чат относительно персонажа</span>
+                <span>Чат относительно агента</span>
                 <select id="appearanceChatPos">
                   <option value="top">Сверху</option>
                   <option value="bottom">Снизу</option>
@@ -391,7 +391,7 @@
         <h3>Включить мониторинг буфера обмена?</h3>
         <p>
           Приложение будет локально проверять скопированный текст и показывать значок
-          лампочки над персонажем. Пароли, токены и строки без пробелов длиннее
+          лампочки над агентом. Пароли, токены и строки без пробелов длиннее
           20 символов игнорируются. Текст не отправляется в сеть, пока вы явно не
           нажмёте «Объяснить» или «Перевести» в пузыре чата.
         </p>
