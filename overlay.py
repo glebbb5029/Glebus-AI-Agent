@@ -622,14 +622,14 @@ class PetOverlay(QWidget):
             self._load_media_for_emotion(emotion)
             self.update()
 
-        if emotion not in (EMOTION_IDLE, EMOTION_THINKING, EMOTION_DRAG):
+        if emotion not in (EMOTION_IDLE, EMOTION_DRAG):
             delay = self.EMOTION_RESET_MS if auto_reset_ms is None else auto_reset_ms
             if delay > 0:
                 self._emotion_reset_timer.start(delay)
 
     def _on_emotion_reset_timeout(self) -> None:
         """Плавно возвращает персонажа в спокойное состояние IDLE по таймеру."""
-        if not self._dragging and self._emotion != EMOTION_THINKING:
+        if not self._dragging:
             self.set_emotion(EMOTION_IDLE, auto_reset_ms=0)
 
     def current_emotion(self) -> str:
