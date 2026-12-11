@@ -521,9 +521,10 @@ class ChatWindow(QWidget):
         avail = screen.availableGeometry()
 
         w, h = self.width(), self.height()
-        # По умолчанию размещаем пузырь прямо над головой персонажа
+        # Привязываемся к реальной макушке спрайта (pet_rect — визуальные границы
+        # персонажа без прозрачных отступов окна оверлея), отступ всего 12 px.
         x = pet_rect.center().x() - w // 2
-        y = pet_rect.top() - h + 28
+        y = pet_rect.top() - h - 12
 
         # Если сверху не хватает места — показываем слева/справа от персонажа
         if y < avail.top() + 8:
@@ -609,66 +610,94 @@ class ChatWindow(QWidget):
         self._answer_scroll.setVisible(True)
         self._resize_to_fit()
 
-        self.emotion_changed.emit(EMOTION_THINKING)
+        # Любая ошибка на этом этапе не должна скрывать персонажа с рабочего стола
+        try:
+            self.emotion_changed.emit(EMOTION_THINKING)
 
-        self._worker = AIChatWorker(
-            config=self.config,
-            messages=list(self._history),
-            parent=self,
-        )
-        self._worker.finished_ok.connect(self._on_ai_response)
-        self._worker.failed.connect(self._on_ai_error)
-        self._worker.finished.connect(self._on_worker_finished)
-        self._worker.start()
+            api = self.config.api
+            persona = self.config.persona
+            worker = AIChatWorker(
+                base_url=str(api.get("base_url", "")),
+                api_key=str(api.get("api_key", "")),
+                model=str(api.get("model", "")),
+                system_prompt=str(persona.get("system_prompt", "")),
+                grumpy_mode=bool(persona.get("grumpy_mode", False)),
+                messages=list(self._history),
+                context_limit=int(api.get("context_limit", 16) or 16),
+                parent=self,
+            )
+            worker.response_ready.connect(self._on_ai_response)
+            worker.error_occurred.connect(self._on_ai_error)
+            worker.finished.connect(self._on_worker_finished)
+
+            # Держим ссылку на поток в атрибуте, чтобы сборщик мусора Python
+            # не уничтожил QThread во время выполнения запроса.
+            self._worker = worker
+            worker.start()
+        except Exception as exc:  # noqa: BLE001
+            self._worker = None
+            self._set_busy(False)
+            self._on_ai_error(f"Не удалось запустить запрос: {exc}")
 
     def _set_busy(self, busy: bool) -> None:
         self._send_btn.setDisabled(busy)
         self._input.setReadOnly(busy)
 
     def _on_ai_response(self, response: ChatResponse) -> None:
-        reply_text = response.text.strip()
-        self._history.append({"role": "assistant", "content": reply_text})
+        try:
+            reply_text = (response.text or "").strip()
+            self._history.append({"role": "assistant", "content": reply_text})
 
-        self._answer_label.setText(render_markdown_to_html(reply_text))
-        self._answer_scroll.setVisible(True)
-        self._resize_to_fit()
+            self._answer_label.setText(render_markdown_to_html(reply_text))
+            self._answer_scroll.setVisible(True)
+            self._resize_to_fit()
 
-        # Учёт токенов и стоимости для статистики в Хабе
-        self._session_input_tokens += response.input_tokens
-        self._session_output_tokens += response.output_tokens
-        self._session_cost += response.cost
-        self.usage_updated.emit(
-            self._session_input_tokens,
-            self._session_output_tokens,
-            self._session_cost,
-        )
+            # Учёт токенов и стоимости для статистики в Хабе
+            self._session_input_tokens += int(response.input_tokens or 0)
+            self._session_output_tokens += int(response.output_tokens or 0)
+            self._session_cost += self.config.calculate_cost(
+                int(response.input_tokens or 0),
+                int(response.output_tokens or 0),
+            )
+            self.usage_updated.emit(
+                self._session_input_tokens,
+                self._session_output_tokens,
+                self._session_cost,
+            )
 
-        # Передаём эмоцию персонажу (overlay сам вернёт её в IDLE через 2 секунды)
-        self.emotion_changed.emit(response.emotion)
+            # Передаём эмоцию персонажу (overlay сам вернёт её в IDLE через 2 секунды)
+            self.emotion_changed.emit(response.emotion or EMOTION_IDLE)
 
-        # Автоскрытие пузыря спустя 0,05 секунд * кол-во символов
-        hide_delay_ms = max(
-            self.MIN_AUTOHIDE_MS,
-            int(round(len(reply_text) * self.SECONDS_PER_CHAR * 1000)),
-        )
-        self._auto_hide_timer.start(hide_delay_ms)
+            # Автоскрытие пузыря спустя 0,05 секунд * кол-во символов
+            hide_delay_ms = max(
+                self.MIN_AUTOHIDE_MS,
+                int(round(len(reply_text) * self.SECONDS_PER_CHAR * 1000)),
+            )
+            self._auto_hide_timer.start(hide_delay_ms)
+        except Exception as exc:  # noqa: BLE001
+            self._on_ai_error(f"Ошибка обработки ответа: {exc}")
 
     def _on_ai_error(self, error_text: str) -> None:
-        safe_err = html.escape(error_text)
-        self._answer_label.setText(
-            f'<span style="color:#FCA5A5;">Ошибка: {safe_err}</span>'
-        )
-        self._answer_scroll.setVisible(True)
-        self._resize_to_fit()
+        """Показывает текст ошибки прямо внутри пузыря, не скрывая персонажа."""
+        try:
+            safe_err = html.escape(str(error_text)).replace("\n", "<br>")
+            self._answer_label.setText(
+                f'<span style="color:#FCA5A5;">Ошибка: {safe_err}</span>'
+            )
+            self._answer_scroll.setVisible(True)
+            self._resize_to_fit()
 
-        # Показываем эмоцию злости на 2 секунды (overlay сам вернёт в IDLE)
-        self.emotion_changed.emit(EMOTION_ANGRY)
+            # Показываем эмоцию злости на 2 секунды (overlay сам вернёт в IDLE)
+            self.emotion_changed.emit(EMOTION_ANGRY)
 
-        hide_delay_ms = max(
-            self.MIN_AUTOHIDE_MS,
-            int(round(len(error_text) * self.SECONDS_PER_CHAR * 1000)),
-        )
-        self._auto_hide_timer.start(hide_delay_ms)
+            hide_delay_ms = max(
+                self.MIN_AUTOHIDE_MS,
+                int(round(len(str(error_text)) * self.SECONDS_PER_CHAR * 1000)),
+            )
+            self._auto_hide_timer.start(hide_delay_ms)
+        except Exception:  # noqa: BLE001
+            # Ошибка отображения не должна ронять приложение
+            pass
 
     def _on_worker_finished(self) -> None:
         self._set_busy(False)

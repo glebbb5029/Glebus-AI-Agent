@@ -480,6 +480,8 @@ class PetOverlay(QWidget):
         # Перезагружаем графику для текущей эмоции
         self._load_media_for_emotion(self._emotion)
         self.update()
+        # Сообщаем подписчикам (пузырь раздумий), что визуальные границы спрайта изменились
+        self.position_changed.emit(self.pos())
 
     def _side_padding(self) -> int:
         return max(self.MIN_SIDE_PADDING, int(round(self._pet_size * self.PADDING_RATIO)))
@@ -575,6 +577,15 @@ class PetOverlay(QWidget):
             rect.top() + rect.height() * self.GRAB_PIVOT_Y_RATIO,
         )
 
+    def pet_global_rect(self) -> QRect:
+        """
+        Возвращает реальные визуальные границы спрайта персонажа в глобальных
+        координатах экрана (без прозрачных отступов окна оверлея).
+        """
+        local = self.pet_visual_rect()
+        top_left = self.mapToGlobal(local.topLeft().toPoint())
+        return QRect(top_left, QSize(int(local.width()), int(local.height())))
+
     def bulb_rect(self) -> QRectF:
         """Возвращает прямоугольник кликабельного значка «лампочки» над персонажем."""
         size = 38.0
@@ -601,6 +612,7 @@ class PetOverlay(QWidget):
         )
         if need_reload:
             self._emotion = emotion
+            # Если для эмоции нет картинки (или файл повреждён), спрайт остаётся прежним
             self._load_media_for_emotion(emotion)
             self.update()
 
@@ -639,37 +651,49 @@ class PetOverlay(QWidget):
         self._scaled_cache_key = None
         self._svg_renderer = None
 
-    def _load_media_for_emotion(self, emotion: str) -> None:
+    def _load_media_for_emotion(self, emotion: str) -> bool:
         """
-        Загружает оригинальный несжатый PNG, GIF или SVG для указанной эмоции,
-        либо включает встроенный векторный смайлик.
+        Загружает оригинальный несжатый PNG, GIF или SVG для указанной эмоции.
+
+        Возвращает True только если графика успешно загружена. При отсутствии или
+        повреждении файла текущий спрайт НЕ очищается — персонаж остаётся видимым
+        в прежней эмоции (например, IDLE), а не исчезает с рабочего стола.
         """
-        self._clear_media()
         path_str = self._resolve_image_path(emotion)
         if not path_str:
-            return
+            return False
 
         path = Path(path_str)
         if not path.is_file():
-            return
+            return False
 
         suffix = path.suffix.lower()
         if suffix == ".gif":
             # Не вызываем setScaledSize на QMovie, чтобы currentPixmap() всегда
             # возвращал исходный несжатый кадр, а масштабирование шло от оригинала.
             movie = QMovie(str(path))
-            if movie.isValid():
-                movie.frameChanged.connect(self.update)
-                movie.start()
-                self._movie = movie
-        elif suffix == ".svg" and QSvgRenderer is not None:
+            if not movie.isValid():
+                return False
+            self._clear_media()
+            movie.frameChanged.connect(self.update)
+            movie.start()
+            self._movie = movie
+            return True
+
+        if suffix == ".svg" and QSvgRenderer is not None:
             renderer = QSvgRenderer(str(path))
-            if renderer.isValid():
-                self._svg_renderer = renderer
-        else:
-            pixmap = QPixmap(str(path))
-            if not pixmap.isNull():
-                self._original_pixmap = pixmap
+            if not renderer.isValid():
+                return False
+            self._clear_media()
+            self._svg_renderer = renderer
+            return True
+
+        pixmap = QPixmap(str(path))
+        if pixmap.isNull():
+            return False
+        self._clear_media()
+        self._original_pixmap = pixmap
+        return True
 
     # --- Живые реакции на буфер обмена (лампочка на 5 секунд) ---
 
