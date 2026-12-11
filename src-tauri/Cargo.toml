@@ -1,6 +1,6 @@
 [package]
 name = "glebus-ai-agent"
-version = "1.2.1"
+version = "1.2.2"
 description = "Glebus AI-Agent — сверхлёгкий настольный ИИ-питомец на Tauri v2"
 authors = ["glebbb5029"]
 edition = "2021"

@@ -12,11 +12,13 @@ import {
   formatCost,
   formatDateTime,
   formatTokens,
+  getEmotionHitbox,
   isVectorOrAnimated,
   loadImage,
   mascotSVG,
   normalizeAppearance,
   normalizeEmotions,
+  normalizeHitbox,
   showToast,
 } from "./shared.js";
 
@@ -97,6 +99,15 @@ const UI = {
   bgToleranceValue: $("bgToleranceValue"),
   bgBand: $("bgBand"),
   bgBandValue: $("bgBandValue"),
+  hitboxState: $("hitboxState"),
+  hitboxHint: $("hitboxHint"),
+  hitboxApplyAll: $("hitboxApplyAll"),
+  hitboxAutoBtn: $("hitboxAutoBtn"),
+  hitboxResetBtn: $("hitboxResetBtn"),
+  hitboxLeft: $("hitboxLeft"), hitboxLeftValue: $("hitboxLeftValue"),
+  hitboxRight: $("hitboxRight"), hitboxRightValue: $("hitboxRightValue"),
+  hitboxTop: $("hitboxTop"), hitboxTopValue: $("hitboxTopValue"),
+  hitboxBottom: $("hitboxBottom"), hitboxBottomValue: $("hitboxBottomValue"),
   systemPrompt: $("systemPrompt"),
   grumpyMode: $("grumpyMode"),
   clipboardToggle: $("clipboardToggle"),
@@ -116,6 +127,8 @@ let emotions = normalizeEmotions(null);
 let activeEmotion = emotions[0].id;
 let pipetteActive = false;
 let previewState = null;
+// Drag ручек хитбокса на превью: {corner, pointerId} | null
+let hitboxDrag = null;
 
 /** @type {Record<string, {processed: string|null, original: string|null, ext: string}>} */
 const images = {};
@@ -462,12 +475,231 @@ function renderSizePreview() {
 // ---------------------------------------------------------------------------
 
 function getBgSettings() {
+  const prev = agentById(editingAgentId)?.background || config?.character?.background || {};
   return {
     mode: UI.bgMode.value,
     key_color: UI.bgColor.value.toUpperCase(),
     tolerance: clamp(Number(UI.bgTolerance.value) || 24, 5, 100),
     edge_band: clamp(Number(UI.bgBand.value) || 0, 0, 100),
+    crop: prev.crop && typeof prev.crop === "object" ? structuredClone(prev.crop) : {},
+    crop_all: prev.crop_all ? structuredClone(prev.crop_all) : null,
   };
+}
+
+/** Текущая обрезка хитбокса из ползунков: проценты среза с каждой стороны → доли 0..1. */
+function hitboxFromSliders() {
+  const left = clamp(Number(UI.hitboxLeft.value) || 0, 0, 90) / 100;
+  const rightCut = clamp(Number(UI.hitboxRight.value) || 0, 0, 90) / 100;
+  const top = clamp(Number(UI.hitboxTop.value) || 0, 0, 90) / 100;
+  const bottomCut = clamp(Number(UI.hitboxBottom.value) || 0, 0, 90) / 100;
+  return { left, top, right: 1 - rightCut, bottom: 1 - bottomCut };
+}
+
+function syncHitboxSliders(box) {
+  const set = (el, valEl, v) => {
+    const pct = Math.round(clamp(Number(v) || 0, 0, 0.9) * 100);
+    if (el) el.value = pct;
+    if (valEl) valEl.textContent = pct;
+  };
+  if (!box) {
+    set(UI.hitboxLeft, UI.hitboxLeftValue, 0);
+    set(UI.hitboxRight, UI.hitboxRightValue, 0);
+    set(UI.hitboxTop, UI.hitboxTopValue, 0);
+    set(UI.hitboxBottom, UI.hitboxBottomValue, 0);
+    return;
+  }
+  set(UI.hitboxLeft, UI.hitboxLeftValue, box.left);
+  set(UI.hitboxRight, UI.hitboxRightValue, 1 - box.right);
+  set(UI.hitboxTop, UI.hitboxTopValue, box.top);
+  set(UI.hitboxBottom, UI.hitboxBottomValue, 1 - box.bottom);
+}
+
+function boxToPctLabel(box) {
+  if (!box) return "авто";
+  const p = (v) => `${Math.round(v * 100)}%`;
+  return `L${p(box.left)} T${p(box.top)} R${p(box.right)} B${p(box.bottom)}`;
+}
+
+/**
+ * Записывает текущий хитбокс в background агента (crop[emotion] или crop_all),
+ * обновляет UI и сохраняет конфиг (с событием config-changed в overlay).
+ */
+async function commitHitbox(box, { applyAll } = {}) {
+  const agent = agentById(editingAgentId);
+  if (!agent) return;
+  if (!agent.background || typeof agent.background !== "object") agent.background = {};
+  if (!agent.background.crop || typeof agent.background.crop !== "object") agent.background.crop = {};
+  const normalized = normalizeHitbox(box);
+  if (applyAll) {
+    agent.background.crop_all = normalized;
+  } else if (normalized) {
+    agent.background.crop[activeEmotion] = normalized;
+  } else {
+    delete agent.background.crop[activeEmotion];
+  }
+  syncHitboxSliders(normalized);
+  if (UI.hitboxState) UI.hitboxState.textContent = applyAll ? "общий (для всех)" : normalized ? "обрезан" : "авто";
+  drawHitboxFrame();
+  await saveConfig(true);
+  await emitTo(`ov-${editingAgentId}`, "config-changed").catch(() => {});
+}
+
+function currentStoredHitbox() {
+  return getEmotionHitbox(config, editingAgentId, activeEmotion);
+}
+
+function updateHitboxUiFromStored() {
+  const custom = currentStoredHitbox();
+  const applyAll = Boolean(UI.hitboxApplyAll?.checked);
+  const bg = agentById(editingAgentId)?.background || {};
+  const isAll = Boolean(bg.crop_all);
+  if (UI.hitboxApplyAll) UI.hitboxApplyAll.checked = isAll;
+  syncHitboxSliders(custom);
+  if (UI.hitboxState) UI.hitboxState.textContent = isAll ? "общий (для всех)" : custom ? `обрезан: ${boxToPctLabel(custom)}` : "авто";
+  drawHitboxFrame();
+}
+
+function drawHitboxFrame() {
+  const hostEl = UI.bgPreviewHost;
+  if (!hostEl || !previewState?.rect) return;
+  // Удаляем старую рамку.
+  hostEl.querySelectorAll(".hitbox-frame").forEach((el) => el.remove());
+  const { rect } = previewState;
+  const custom = currentStoredHitbox();
+  const box = custom || previewState.autoBox || { left: 0, top: 0, right: 1, bottom: 1 };
+  const frame = document.createElement("div");
+  frame.className = "hitbox-frame" + (custom ? "" : " auto");
+  const x = rect.x + box.left * rect.width;
+  const y = rect.y + box.top * rect.height;
+  const w = Math.max(8, (box.right - box.left) * rect.width);
+  const h = Math.max(8, (box.bottom - box.top) * rect.height);
+  frame.style.left = `${(x / hostEl.clientWidth) * 100}%`;
+  frame.style.top = `${(y / hostEl.clientHeight) * 100}%`;
+  frame.style.width = `${(w / hostEl.clientWidth) * 100}%`;
+  frame.style.height = `${(h / hostEl.clientHeight) * 100}%`;
+  const label = document.createElement("span");
+  label.className = "hitbox-label";
+  label.textContent = custom ? `хитбокс ${boxToPctLabel(custom)}` : "авто по альфе";
+  frame.appendChild(label);
+  for (const corner of ["tl", "tr", "bl", "br"]) {
+    const handle = document.createElement("div");
+    handle.className = `hitbox-corner ${corner}`;
+    handle.dataset.corner = corner;
+    const pos = {
+      tl: ["0%", "0%"], tr: ["100%", "0%"], bl: ["0%", "100%"], br: ["100%", "100%"],
+    }[corner];
+    handle.style.left = pos[0];
+    handle.style.top = pos[1];
+    handle.addEventListener("pointerdown", onHitboxCornerDown);
+    frame.appendChild(handle);
+  }
+  hostEl.appendChild(frame);
+}
+
+function onHitboxCornerDown(event) {
+  if (!previewState) return;
+  event.preventDefault();
+  event.stopPropagation();
+  const corner = event.currentTarget.dataset.corner;
+  hitboxDrag = { corner, pointerId: event.pointerId };
+  try { event.currentTarget.setPointerCapture(event.pointerId); } catch {}
+  UI.bgPreviewHost.classList.add("hitbox-drag");
+}
+
+function onHitboxPointerMove(event) {
+  if (!hitboxDrag || !previewState?.rect) return;
+  const canvas = UI.bgCanvas;
+  const bounds = canvas.getBoundingClientRect();
+  const px = ((event.clientX - bounds.left) / bounds.width) * canvas.width;
+  const py = ((event.clientY - bounds.top) / bounds.height) * canvas.height;
+  const { rect } = previewState;
+  const fx = clamp((px - rect.x) / rect.width, 0, 1);
+  const fy = clamp((py - rect.y) / rect.height, 0, 1);
+  const cur = currentStoredHitbox() || previewState.autoBox || { left: 0, top: 0, right: 1, bottom: 1 };
+  const box = { ...cur };
+  switch (hitboxDrag.corner) {
+    case "tl": box.left = fx; box.top = fy; break;
+    case "tr": box.right = fx; box.top = fy; break;
+    case "bl": box.left = fx; box.bottom = fy; break;
+    case "br": box.right = fx; box.bottom = fy; break;
+  }
+  // Не даём рамке выродиться.
+  const min = 0.04;
+  if (box.right - box.left < min) { if (hitboxDrag.corner.includes("l")) box.left = box.right - min; else box.right = box.left + min; }
+  if (box.bottom - box.top < min) { if (hitboxDrag.corner.includes("t")) box.top = box.bottom - min; else box.bottom = box.top + min; }
+  box.left = clamp(box.left, 0, 1); box.top = clamp(box.top, 0, 1);
+  box.right = clamp(box.right, 0, 1); box.bottom = clamp(box.bottom, 0, 1);
+  syncHitboxSliders(box);
+  // Временно рисуем без сохранения: подменяем stored на лету через previewState.dragBox.
+  previewState.dragBox = box;
+  drawHitboxFrameFromDrag(box);
+}
+
+function drawHitboxFrameFromDrag(box) {
+  const hostEl = UI.bgPreviewHost;
+  if (!hostEl || !previewState?.rect) return;
+  hostEl.querySelectorAll(".hitbox-frame").forEach((el) => el.remove());
+  const { rect } = previewState;
+  const frame = document.createElement("div");
+  frame.className = "hitbox-frame";
+  const x = rect.x + box.left * rect.width;
+  const y = rect.y + box.top * rect.height;
+  const w = Math.max(8, (box.right - box.left) * rect.width);
+  const h = Math.max(8, (box.bottom - box.top) * rect.height);
+  frame.style.left = `${(x / hostEl.clientWidth) * 100}%`;
+  frame.style.top = `${(y / hostEl.clientHeight) * 100}%`;
+  frame.style.width = `${(w / hostEl.clientWidth) * 100}%`;
+  frame.style.height = `${(h / hostEl.clientHeight) * 100}%`;
+  const label = document.createElement("span");
+  label.className = "hitbox-label";
+  label.textContent = `хитбокс ${boxToPctLabel(box)}`;
+  frame.appendChild(label);
+  for (const corner of ["tl", "tr", "bl", "br"]) {
+    const handle = document.createElement("div");
+    handle.className = `hitbox-corner ${corner}`;
+    handle.dataset.corner = corner;
+    const pos = { tl: ["0%", "0%"], tr: ["100%", "0%"], bl: ["0%", "100%"], br: ["100%", "100%"] }[corner];
+    handle.style.left = pos[0]; handle.style.top = pos[1];
+    handle.addEventListener("pointerdown", onHitboxCornerDown);
+    frame.appendChild(handle);
+  }
+  hostEl.appendChild(frame);
+}
+
+async function onHitboxPointerUp(event) {
+  if (!hitboxDrag) return;
+  const box = previewState?.dragBox;
+  hitboxDrag = null;
+  UI.bgPreviewHost?.classList.remove("hitbox-drag");
+  if (box) {
+    previewState.dragBox = null;
+    await commitHitbox(box, { applyAll: Boolean(UI.hitboxApplyAll?.checked) });
+    showToast(UI.hitboxApplyAll?.checked ? "Общий хитбокс сохранён" : `Хитбокс эмоции «${emotionName(activeEmotion)}» обрезан`);
+  }
+}
+
+/** Автозамер bbox по альфе для ImageData (используется в превью и при «Авто»). */
+function measureAlphaBox(imageData) {
+  if (!imageData) return null;
+  const { data, width, height } = imageData;
+  let minX = width, maxX = -1, minY = height, maxY = -1;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (data[(y * width + x) * 4 + 3] > TRANSPARENT_ALPHA) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+  if (maxX < minX || maxY < minY) return null;
+  return normalizeHitbox({
+    left: minX / width,
+    top: minY / height,
+    right: (maxX + 1) / width,
+    bottom: (maxY + 1) / height,
+  });
 }
 
 function hexToRgb(hex) {
@@ -657,15 +889,18 @@ async function renderBackgroundPreview() {
   UI.bgMascot.hidden = true;
   UI.bgImage.removeAttribute("src");
   previewState = null;
+  UI.bgPreviewHost.querySelectorAll(".hitbox-frame").forEach((el) => el.remove());
 
   UI.applyBgBtn.disabled = true;
   UI.pipetteBtn.disabled = true;
+  updateHitboxUiFromStored();
 
   if (!info || !info.original) {
     UI.bgMascot.innerHTML = mascotSVG(activeEmotion);
     UI.bgMascot.hidden = false;
     UI.bgPreviewHint.textContent =
       "Для этой эмоции используется встроенный SVG-маскот. Загрузите PNG, чтобы настроить удаление фона.";
+    if (UI.hitboxHint) UI.hitboxHint.textContent = "SVG-маскот: хитбокс считается автоматически, ручная обрезка недоступна.";
     return;
   }
 
@@ -675,6 +910,7 @@ async function renderBackgroundPreview() {
     UI.bgPreviewHint.textContent =
       "GIF и SVG сохраняются как есть: анимация и вектор не перерисовываются через canvas.";
     UI.pipetteBtn.disabled = true;
+    if (UI.hitboxHint) UI.hitboxHint.textContent = "Для GIF/SVG хитбокс в оверлее меряется по первому кадру/альфе автоматически; ручная обрезка здесь недоступна.";
     return;
   }
 
@@ -682,36 +918,49 @@ async function renderBackgroundPreview() {
   const result = processRaster(img, 640);
 
   const canvas = UI.bgCanvas;
-  const ctx = canvas.getContext("2d");
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  const cctx = canvas.getContext("2d");
+  cctx.clearRect(0, 0, canvas.width, canvas.height);
   const rect = fitRect(result.width, result.height, canvas.width, canvas.height);
-  ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = "high";
-  ctx.drawImage(result.canvas, rect.x, rect.y, rect.width, rect.height);
+  cctx.imageSmoothingEnabled = true;
+  cctx.imageSmoothingQuality = "high";
+  cctx.drawImage(result.canvas, rect.x, rect.y, rect.width, rect.height);
 
   const settings = getBgSettings();
   if (settings.mode !== "none" && settings.edge_band > 0) {
     const bandPx = Math.round(Math.min(rect.width, rect.height) * (settings.edge_band / 100));
-    ctx.save();
-    ctx.setLineDash([5, 4]);
-    ctx.strokeStyle = "rgba(45, 212, 191, 0.9)";
-    ctx.lineWidth = 1.4;
-    ctx.strokeRect(
+    cctx.save();
+    cctx.setLineDash([5, 4]);
+    cctx.strokeStyle = "rgba(45, 212, 191, 0.9)";
+    cctx.lineWidth = 1.4;
+    cctx.strokeRect(
       rect.x + bandPx,
       rect.y + bandPx,
       Math.max(0, rect.width - bandPx * 2),
       Math.max(0, rect.height - bandPx * 2)
     );
-    ctx.restore();
+    cctx.restore();
   }
 
   canvas.hidden = false;
+  // Авто-хитбокс по обработанным пикселям (после удаления фона) — пунктирная рамка,
+  // если ручной обрезки нет. Считаем по result.canvas, а не по оригиналу.
+  let autoBox = null;
+  try {
+    const probe = document.createElement("canvas");
+    probe.width = result.width; probe.height = result.height;
+    const pctx = probe.getContext("2d", { willReadFrequently: true });
+    pctx.drawImage(result.canvas, 0, 0);
+    const probeData = pctx.getImageData(0, 0, result.width, result.height);
+    autoBox = measureAlphaBox(probeData);
+  } catch {}
   previewState = {
     img,
     originalPixels: result.original,
     width: result.width,
     height: result.height,
     rect,
+    autoBox,
+    dragBox: null,
   };
   UI.applyBgBtn.disabled = false;
   UI.pipetteBtn.disabled = false;
@@ -719,6 +968,8 @@ async function renderBackgroundPreview() {
     settings.mode === "none"
       ? "Режим «Не удалять фон»: изображение не изменяется."
       : "Пунктирная рамка показывает границу зоны, в которой разрешена заливка.";
+  updateHitboxUiFromStored();
+  drawHitboxFrame();
 }
 
 async function applyBackgroundToActiveImage() {
@@ -1383,6 +1634,43 @@ function bindEvents() {
     UI.apiKey.type = isPassword ? "text" : "password";
     UI.toggleKey.textContent = isPassword ? "Скрыть" : "Показать";
   });
+
+  // --- Хитбокс: ползунки, кнопки, drag углов на превью ---
+  const onHitboxSlider = debounce(async () => {
+    if (!previewState) return;
+    const box = hitboxFromSliders();
+    previewState.dragBox = box;
+    drawHitboxFrameFromDrag(box);
+    await commitHitbox(box, { applyAll: Boolean(UI.hitboxApplyAll?.checked) });
+  }, 260);
+  for (const el of [UI.hitboxLeft, UI.hitboxRight, UI.hitboxTop, UI.hitboxBottom]) {
+    el?.addEventListener("input", () => {
+      const pct = (slider, valEl) => { if (valEl) valEl.textContent = slider.value; };
+      pct(UI.hitboxLeft, UI.hitboxLeftValue);
+      pct(UI.hitboxRight, UI.hitboxRightValue);
+      pct(UI.hitboxTop, UI.hitboxTopValue);
+      pct(UI.hitboxBottom, UI.hitboxBottomValue);
+      onHitboxSlider();
+    });
+  }
+  UI.hitboxApplyAll?.addEventListener("change", async () => {
+    // Переключаем режим: текущий хитбокс переезжает в crop_all или обратно в crop[emotion].
+    const box = currentStoredHitbox();
+    if (UI.hitboxApplyAll.checked && box) await commitHitbox(box, { applyAll: true });
+    else updateHitboxUiFromStored();
+  });
+  UI.hitboxAutoBtn?.addEventListener("click", async () => {
+    const box = previewState?.autoBox || null;
+    await commitHitbox(box, { applyAll: Boolean(UI.hitboxApplyAll?.checked) });
+    showToast(box ? `Авто-хитбокс по альфе: ${boxToPctLabel(box)}` : "Авто-хитбокс не определён — оставлен автоматический замер в оверлее");
+  });
+  UI.hitboxResetBtn?.addEventListener("click", async () => {
+    await commitHitbox(null, { applyAll: Boolean(UI.hitboxApplyAll?.checked) });
+    showToast("Обрезка хитбокса сброшена — используется авто по альфе");
+  });
+  UI.bgPreviewHost.addEventListener("pointermove", onHitboxPointerMove);
+  UI.bgPreviewHost.addEventListener("pointerup", onHitboxPointerUp);
+  UI.bgPreviewHost.addEventListener("pointercancel", onHitboxPointerUp);
 
   UI.bgMode.addEventListener("change", () => {
     autoSaveBackground();

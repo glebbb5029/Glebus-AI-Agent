@@ -378,6 +378,52 @@
   gap: 6px;
 }
 
+/* ---- Хитбокс: обрезка в редакторе фона ---- */
+.hitbox-editor {
+  margin-top: 4px;
+  padding-top: 14px;
+  border-top: 1px dashed var(--border-soft);
+}
+.hitbox-modes { display: flex; flex-direction: column; gap: 8px; margin-bottom: 10px; }
+.check-row.compact { padding: 9px 11px; align-items: center; }
+.hitbox-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.hitbox-sliders { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 14px; }
+.hitbox-frame {
+  position: absolute;
+  z-index: 3;
+  border: 2px solid #7ee2a8;
+  border-radius: 4px;
+  box-shadow: 0 0 0 1px rgba(0,0,0,.45), 0 0 12px rgba(126,226,168,.35);
+  pointer-events: none;
+}
+.hitbox-frame.auto { border-style: dashed; border-color: #c9b184; box-shadow: 0 0 0 1px rgba(0,0,0,.45); }
+.hitbox-corner {
+  position: absolute;
+  width: 14px; height: 14px;
+  margin: -7px 0 0 -7px;
+  border-radius: 50%;
+  background: #7ee2a8;
+  border: 2px solid #10231a;
+  cursor: nwse-resize;
+  pointer-events: auto;
+  touch-action: none;
+}
+.hitbox-corner.br { cursor: nwse-resize; }
+.hitbox-corner.bl, .hitbox-corner.tr { cursor: nesw-resize; }
+.hitbox-label {
+  position: absolute;
+  left: 50%; top: -11px;
+  transform: translateX(-50%);
+  background: #10231a;
+  color: #7ee2a8;
+  border: 1px solid #7ee2a8;
+  font-size: 9px; font-weight: 700; letter-spacing: .02em;
+  padding: 1px 6px; border-radius: 999px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.bg-preview.hitbox-drag { cursor: nwse-resize; }
+
 @media (max-width: 1080px) {
   .layout {
     grid-template-columns: 1fr;

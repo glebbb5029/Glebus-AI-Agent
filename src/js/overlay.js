@@ -3,7 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { PhysicalPosition } from "@tauri-apps/api/dpi";
 import { getCurrentWindow, currentMonitor, primaryMonitor } from "@tauri-apps/api/window";
 
-import { agentEmotions, applyAppearance, clamp, getInstanceContext, loadImage, mascotSVG } from "./shared.js";
+import { agentEmotions, applyAppearance, clamp, getEmotionHitbox, getInstanceContext, loadImage, mascotSVG } from "./shared.js";
 
 const win = getCurrentWindow();
 const host = document.getElementById("spriteHost");
@@ -25,8 +25,11 @@ const FLOOR_RESTITUTION = 0.28; // отскок от «пола» над пан�
 const WALL_RESTITUTION = 0.45; // отскок от боковых стенок монитора
 const CEILING_RESTITUTION = 0.25; // отскок от воображаемого потолка (2 высоты экрана вверх)
 const CEILING_HEIGHT_FACTOR = 2;
-// Спрайт считается стоящим, только если видимая часть (не прозрачный хвост окна) касается пола.
+// Хитбокс по умолчанию (авто): меряется по альфе картинки при загрузке эмоции.
+// Если пользователь обрезал хитбокс в хабе (background.crop) — используется он.
+// SPRITE_BOTTOM_RATIO оставлен только как fallback для SVG-маскота без растра.
 const SPRITE_BOTTOM_RATIO = 0.92;
+const HITBOX_ALPHA_THRESHOLD = 8;
 
 let config = null;
 let emotions = agentEmotions(null, INSTANCE_ID);
@@ -70,6 +73,10 @@ let rafId = null;
 let bulbTimer = null;
 let bulbText = "";
 let reportedTop = -1;
+// Активный хитбокс текущего спрайта в долях картинки (0..1): {left, top, right, bottom}.
+let activeHitbox = { left: 0, top: 0, right: 1, bottom: SPRITE_BOTTOM_RATIO };
+let activeAspect = 1;
+let hitboxCache = new Map();
 
 const FALLBACK_TOP_RATIO = 0.09;
 
@@ -80,6 +87,7 @@ async function init() {
 
   await listen("config-changed", async () => {
     imageCache.clear();
+    hitboxCache.clear();
     reportedTop = -1;
     await refreshFloor();
     await refreshConfig();
@@ -112,8 +120,37 @@ function windowHeightLogical() {
 }
 
 function spriteBottomOffsetLogical() {
-  // Смещение от верха окна до видимого низа спрайта (окно выше персонажа на top, sprite внутри — size).
-  return metrics.top + metrics.size * SPRITE_BOTTOM_RATIO;
+  // Смещение от верха окна до видимого низа ХИТБОКСА текущего спрайта.
+  // object-fit: contain сплющивает картинку в квадрат size×size — считаем с letterbox.
+  const box = activeHitbox || { top: 0, bottom: SPRITE_BOTTOM_RATIO };
+  const aspect = activeAspect || 1;
+  const displayH = aspect >= 1 ? metrics.size / Math.max(1, aspect) : metrics.size;
+  const letterbox = (metrics.size - displayH) / 2;
+  return metrics.top + letterbox + box.bottom * displayH;
+}
+
+function spriteHitboxHorizontalLogical() {
+  // Горизонтальные границы хитбокса в logical px относительно левого верха окна.
+  const box = activeHitbox || { left: 0, right: 1 };
+  const aspect = activeAspect || 1;
+  const displayW = aspect < 1 ? metrics.size * aspect : metrics.size;
+  // object-fit: contain по центру: для широких картинок displayW = size, поля по бокам нет;
+  // для узких (aspect < 1) картинка уже квадрата и центрируется.
+  const offsetX = metrics.side + (metrics.size - displayW) / 2;
+  return {
+    left: offsetX + box.left * displayW,
+    right: offsetX + box.right * displayW,
+    width: (box.right - box.left) * displayW,
+    displayW,
+  };
+}
+
+function spriteHitboxTopLogical() {
+  const box = activeHitbox || { top: 0 };
+  const aspect = activeAspect || 1;
+  const displayH = aspect >= 1 ? metrics.size / Math.max(1, aspect) : metrics.size;
+  const letterbox = (metrics.size - displayH) / 2;
+  return metrics.top + letterbox + box.top * displayH;
 }
 
 function computeBoundsFromMetrics() {
@@ -199,37 +236,70 @@ async function renderEmotion(emotion) {
   host.innerHTML = data ? `<img src="${data}" alt="${emotion}" draggable="false" />` : mascotSVG(emotion);
 }
 
-async function measureVisualTop(emotion) {
-  const fallback = { ratio: FALLBACK_TOP_RATIO, aspect: 1 };
-  const data = await getEmotionImage(emotion);
-  if (!data || data.startsWith("data:image/svg")) return fallback;
+async function measureHitbox(emotion) {
+  // Кэш по эмоции: картинки не меняются внутри сессии без config-changed.
+  if (hitboxCache.has(emotion)) return hitboxCache.get(emotion);
+  const fallback = { box: { left: 0, top: FALLBACK_TOP_RATIO, right: 1, bottom: SPRITE_BOTTOM_RATIO }, aspect: 1 };
+  let result = fallback;
   try {
-    const img = await loadImage(data);
-    const naturalWidth = img.naturalWidth || img.width;
-    const naturalHeight = img.naturalHeight || img.height;
-    if (!naturalWidth || !naturalHeight) return fallback;
-    const canvasWidth = Math.min(180, naturalWidth);
-    const canvasHeight = Math.max(1, Math.round((naturalHeight * canvasWidth) / naturalWidth));
-    const canvas = document.createElement("canvas");
-    canvas.width = canvasWidth; canvas.height = canvasHeight;
-    const cctx = canvas.getContext("2d", { willReadFrequently: true });
-    cctx.imageSmoothingEnabled = true;
-    cctx.drawImage(img, 0, 0, canvasWidth, canvasHeight);
-    const { data: pixels } = cctx.getImageData(0, 0, canvasWidth, canvasHeight);
-    for (let y = 0; y < canvasHeight; y++) {
-      for (let x = 0; x < canvasWidth; x++) {
-        if (pixels[(y * canvasWidth + x) * 4 + 3] > 8) return { ratio: clamp(y / canvasHeight, 0, 1), aspect: naturalWidth / naturalHeight };
+    const data = await getEmotionImage(emotion);
+    if (data && !data.startsWith("data:image/svg")) {
+      const img = await loadImage(data);
+      const nw = img.naturalWidth || img.width;
+      const nh = img.naturalHeight || img.height;
+      if (nw && nh) {
+        const cw = Math.min(200, nw);
+        const ch = Math.max(1, Math.round((nh * cw) / nw));
+        const canvas = document.createElement("canvas");
+        canvas.width = cw; canvas.height = ch;
+        const cctx = canvas.getContext("2d", { willReadFrequently: true });
+        cctx.imageSmoothingEnabled = true;
+        cctx.drawImage(img, 0, 0, cw, ch);
+        const { data: px } = cctx.getImageData(0, 0, cw, ch);
+        let minX = cw, maxX = -1, minY = ch, maxY = -1;
+        for (let y = 0; y < ch; y++) {
+          for (let x = 0; x < cw; x++) {
+            if (px[(y * cw + x) * 4 + 3] > HITBOX_ALPHA_THRESHOLD) {
+              if (x < minX) minX = x;
+              if (x > maxX) maxX = x;
+              if (y < minY) minY = y;
+              if (y > maxY) maxY = y;
+            }
+          }
+        }
+        if (maxX >= minX && maxY >= minY) {
+          result = {
+            box: {
+              left: minX / cw,
+              top: minY / ch,
+              right: (maxX + 1) / cw,
+              bottom: (maxY + 1) / ch,
+            },
+            aspect: nw / nh,
+          };
+        } else {
+          result = { box: fallback.box, aspect: nw / nh };
+        }
       }
     }
   } catch {}
-  return fallback;
+  // Пользовательская обрезка из хаба перекрывает авто-замер.
+  const custom = getEmotionHitbox(config, INSTANCE_ID, emotion);
+  if (custom) result = { ...result, box: custom };
+  hitboxCache.set(emotion, result);
+  return result;
 }
 
 async function reportSpriteMetrics(emotion = currentEmotion) {
-  const { ratio, aspect } = await measureVisualTop(emotion);
-  const displayHeight = aspect >= 1 ? metrics.size / Math.max(1, aspect) : metrics.size;
-  const letterbox = (metrics.size - displayHeight) / 2;
-  const offset = Math.round((metrics.top + letterbox + ratio * displayHeight) * scale);
+  const { box, aspect } = await measureHitbox(emotion);
+  activeHitbox = box;
+  activeAspect = aspect || 1;
+  // Пол/потолок зависят от хитбокса текущей эмоции — пересчитываем сразу.
+  if (workBounds && monitorBounds) {
+    floorY = workBounds.y + workBounds.h - spriteBottomOffsetLogical();
+    ceilingY = workBounds.y - CEILING_HEIGHT_FACTOR * monitorBounds.h;
+  }
+  const offset = Math.round(spriteHitboxTopLogical() * scale);
   if (offset === reportedTop) return;
   reportedTop = offset;
   try { await invoke("set_sprite_metrics", { offsetY: offset, instanceId: INSTANCE_ID }); } catch {}
@@ -392,26 +462,27 @@ function tick(now) {
     posX += flyVX * dt;
     posY += flyVY * dt;
 
-    const winW = metrics.width || metrics.side * 2 + metrics.size;
     let landedNow = false;
+    const hb = spriteHitboxHorizontalLogical();
 
-    // Стены монитора: персонаж отскакивает и остаётся на экране при любом броске.
+    // Стены монитора: отталкивается ВИДИМЫЙ хитбокс, а не прозрачные поля окна —
+    // персонаж может частично уехать за край прозрачной частью картинки.
     if (monitorBounds) {
-      const minX = monitorBounds.x;
-      const maxX = monitorBounds.x + monitorBounds.w - winW;
-      if (posX < minX) {
-        posX = minX;
+      const wallL = monitorBounds.x;
+      const wallR = monitorBounds.x + monitorBounds.w;
+      if (posX + hb.left < wallL) {
+        posX = wallL - hb.left;
         if (flyVX < 0) { flyVX = -flyVX * WALL_RESTITUTION; angularVelocity += clamp(flyVX * 0.002, -3, 3); }
-      } else if (posX > maxX) {
-        posX = maxX;
+      } else if (posX + hb.right > wallR) {
+        posX = wallR - hb.right;
         if (flyVX > 0) { flyVX = -flyVX * WALL_RESTITUTION; angularVelocity += clamp(flyVX * 0.002, -3, 3); }
       }
     }
 
-    // Потолок: примерно 2 высоты экрана вверх от рабочей области — подскок не ограничен экраном,
-    // но и не улетает в бесконечность.
-    if (ceilingY !== null && posY < ceilingY) {
-      posY = ceilingY;
+    // Потолок: верх ХИТБОКСА упирается в потолок мира (~2 высоты экрана вверх) — подскок не ограничен
+    // экраном, но и не улетает в бесконечность.
+    if (ceilingY !== null && posY + spriteHitboxTopLogical() < ceilingY) {
+      posY = ceilingY - spriteHitboxTopLogical();
       if (flyVY < 0) flyVY = -flyVY * CEILING_RESTITUTION;
     }
 

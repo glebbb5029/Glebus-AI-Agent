@@ -247,6 +247,36 @@
                       <span>Область от краёв: <b id="bgBandValue">30</b>%</span>
                       <input id="bgBand" type="range" min="0" max="100" step="1" value="30" />
                     </label>
+
+                    <div class="hitbox-editor">
+                      <div class="card-head small" style="margin-bottom:8px">
+                        <h3>Хитбокс (обрезка)</h3>
+                        <span class="pill" id="hitboxState">авто</span>
+                      </div>
+                      <p class="hint" style="margin-bottom:8px">
+                        По умолчанию хитбокс считается сам по непрозрачным пикселям картинки — отталкивание от пола и стен
+                        идёт от видимого персонажа, а не от прозрачных полей. Здесь можно вручную обрезать края:
+                        тяните углы рамки на превью или двигайте ползунки. Изменения применяются к выбранной эмоции;
+                        «для всех эмоций» задаёт общий хитбокс агента.
+                      </p>
+                      <div class="hitbox-modes">
+                        <label class="check-row compact">
+                          <input id="hitboxApplyAll" type="checkbox" />
+                          <span><b>Для всех эмоций</b> этого персонажа</span>
+                        </label>
+                        <div class="hitbox-actions">
+                          <button class="btn mini ghost" id="hitboxAutoBtn" type="button">Авто (по альфе)</button>
+                          <button class="btn mini ghost" id="hitboxResetBtn" type="button">Сбросить обрезку</button>
+                        </div>
+                      </div>
+                      <div class="hitbox-sliders">
+                        <label class="field"><span>Слева: <b id="hitboxLeftValue">0</b>%</span><input id="hitboxLeft" type="range" min="0" max="90" step="1" value="0" /></label>
+                        <label class="field"><span>Справа: <b id="hitboxRightValue">0</b>%</span><input id="hitboxRight" type="range" min="0" max="90" step="1" value="0" /></label>
+                        <label class="field"><span>Сверху: <b id="hitboxTopValue">0</b>%</span><input id="hitboxTop" type="range" min="0" max="90" step="1" value="0" /></label>
+                        <label class="field"><span>Снизу: <b id="hitboxBottomValue">0</b>%</span><input id="hitboxBottom" type="range" min="0" max="90" step="1" value="0" /></label>
+                      </div>
+                      <p class="hint" id="hitboxHint">Тяните углы зелёной рамки на превью слева — обрезка обновится.</p>
+                    </div>
                   </div>
                 </div>
               </section>

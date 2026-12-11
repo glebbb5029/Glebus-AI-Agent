@@ -179,6 +179,40 @@ export function applyAppearance(appearance) {
   return a;
 }
 
+/**
+ * Хитбокс персонажа: bbox видимых (непрозрачных) пикселей картинки в долях 0..1
+ * от её ширины/высоты. null = авто (overlay меряет сам по альфе при загрузке).
+ * Пользовательская обрезка в хабе хранится в background.crop[emotion] или
+ * в background.crop_all (применяется ко всем эмоциям агента).
+ */
+export function normalizeHitbox(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const num = (v, fb) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? clamp(n, 0, 1) : fb;
+  };
+  const left = num(raw.left, 0);
+  const top = num(raw.top, 0);
+  const right = num(raw.right, 1);
+  const bottom = num(raw.bottom, 1);
+  if (right - left < 0.02 || bottom - top < 0.02) return null;
+  return { left, top, right, bottom };
+}
+
+export function getAgentBackground(config, agentId) {
+  const agent = getAgent(config, agentId);
+  return agent?.background && typeof agent.background === "object"
+    ? agent.background
+    : (config?.character?.background && typeof config.character.background === "object" ? config.character.background : {});
+}
+
+/** Хитбокс для конкретной эмоции: личный crop → crop_all → авто(null). Всегда возвращает нормализованный bbox. */
+export function getEmotionHitbox(config, agentId, emotion) {
+  const bg = getAgentBackground(config, agentId);
+  const perEmotion = bg?.crop && typeof bg.crop === "object" ? bg.crop[emotion] : null;
+  return normalizeHitbox(perEmotion) || normalizeHitbox(bg?.crop_all) || null;
+}
+
 export function formatDateTime(ts) {
   const n = Number(ts) || 0;
   if (!n) return "—";
