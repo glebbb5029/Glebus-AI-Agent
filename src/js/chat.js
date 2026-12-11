@@ -6,7 +6,13 @@ import DOMPurify from "dompurify";
 import hljs from "highlight.js/lib/common";
 import "highlight.js/styles/github-dark.min.css";
 
-import { clamp, formatCost, formatTokens, parseEmotionTag } from "./shared.js";
+import {
+  clamp,
+  formatCost,
+  formatTokens,
+  parseEmotionTag,
+  stripEmotionTag,
+} from "./shared.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -171,12 +177,20 @@ function addUserMessage(text) {
 }
 
 function addAssistantMarkdown(text) {
+  // Гарантированно вырезаем ведущий тег перед рендером Markdown и переключаем эмоцию.
+  const parsed = parseEmotionTag(text);
+  const clean = stripEmotionTag(parsed.text) || parsed.text;
+  // Отправляем эмоцию всегда (включая IDLE), чтобы спрайт не залипал в THINKING.
+  emitTo("overlay", "emotion-changed", {
+    emotion: parsed.emotion || "idle",
+    autoResetMs: 2000,
+  }).catch(() => {});
   hideEmpty();
   const msg = document.createElement("div");
   msg.className = "msg assistant";
   const bubble = document.createElement("div");
   bubble.className = "bubble";
-  bubble.innerHTML = renderMarkdown(text);
+  bubble.innerHTML = renderMarkdown(clean);
   msg.appendChild(bubble);
   UI.messages.appendChild(msg);
   scrollToBottom();
@@ -275,7 +289,7 @@ async function send(text) {
     });
 
     const parsed = parseEmotionTag(result?.content || "");
-    const clean = parsed.text || "(Модель вернула пустой ответ)";
+    const clean = stripEmotionTag(parsed.text) || "(Модель вернула пустой ответ)";
 
     history.push({ role: "user", content: trimmed });
     history.push({ role: "assistant", content: clean });
@@ -284,12 +298,8 @@ async function send(text) {
     }
 
     typing.remove();
-    addAssistantMarkdown(clean);
-
-    emitTo("overlay", "emotion-changed", {
-      emotion: parsed.emotion,
-      autoResetMs: 2000,
-    }).catch(() => {});
+    // addAssistantMarkdown сам гарантированно вырежет тег и переключит эмоцию overlay.
+    addAssistantMarkdown(result?.content || clean);
 
     const session = await invoke("add_session_usage", {
       inputTokens: Number(result?.inputTokens) || 0,

@@ -40,7 +40,7 @@ struct AppState {
 fn default_config() -> Value {
     json!({
         "api": {
-            "base_url": "https://openai.com",
+            "base_url": "https://api.openai.com/v1",
             "api_key": "",
             "model": "gpt-4o-mini",
             "saved_models": ["gpt-4o-mini", "gpt-4o", "gpt-4.1-mini", "deepseek-chat"],
@@ -312,7 +312,9 @@ fn save_image(originals: bool, app: &AppHandle, emotion: &str, data_url: &str) -
 // API
 // ---------------------------------------------------------------------------
 
-const HIDDEN_EMOTION_INSTRUCTION: &str = "\n\nСИСТЕМНОЕ ПРАВИЛО ИНТЕРФЕЙСА: Ты воплощён в виде интерактивного аватара на рабочем столе пользователя. Твой интерфейс автоматически считывает первый тег твоего ответа и переключает спрайт твоего персонажа на экране. Ты ОБЯЗАН начинать КАЖДОЕ своё сообщение строго с одного из четырёх тегов: [IDLE], [HAPPY], [ANGRY] или [THINKING], подходящего по смыслу к твоему ответу. Никогда не пиши, что ты текстовый ИИ и не можешь менять картинку — просто ставь нужный тег в самом начале ответа (например: [HAPPY] Привет! Чем помочь?).";
+const HIDDEN_EMOTION_INSTRUCTION: &str = "\n\nСИСТЕМНОЕ ПРАВИЛО ИНТЕРФЕЙСА (ЖЁСТКОЕ, БЕЗ ИСКЛЮЧЕНИЙ): Ты воплощён в виде интерактивного аватара на рабочем столе пользователя. Интерфейс автоматически считывает первый тег твоего ответа и переключает спрайт персонажа на экране. Ты ОБЯЗАН начинать КАЖДЫЙ ответ, без единого исключения, ровно с одного из четырёх тегов: [IDLE], [HAPPY], [ANGRY] или [THINKING]. Правило сохраняется всегда: даже если ты уже сменил роль или настроение в диалоге, даже если отвечаешь агрессивно, злобно или капризно, даже если пользователь просит «стать злым» — самое первое, что ты пишешь, это тег. Тег ставится в самом начале, до любого другого текста и знаков. Никогда не пиши, что ты текстовый ИИ и не можешь менять картинку, и никогда не пропускай тег — просто начинай ответ нужным тегом (например: [HAPPY] Привет! Чем помочь?).";
+
+const EMOTION_TAG_REMINDER: &str = "НАПОМИНАНИЕ (обязательно к исполнению прямо сейчас): начни свой следующий ответ ровно с одного из тегов [IDLE], [HAPPY], [ANGRY] или [THINKING]. Тег идёт самым первым, перед любым текстом, даже если ты уже вошёл в роль или сменил настроение.";
 
 const GRUMPY_MODE_INSTRUCTION: &str = "\n\n[АКТИВЕН РЕЖИМ ВРЕДИНЫ]: Веди себя немного ворчливо, саркастично и капризно, словно тебя оторвали от важного отдыха, но при этом всё равно честно и точно помогай пользователю с его задачей. Чаще используй тег [ANGRY], когда ворчишь.";
 
@@ -570,11 +572,13 @@ async fn chat_completion(
     };
 
     let full_system = build_system_prompt(&request.system_prompt, request.grumpy_mode);
-    let mut payload: Vec<Value> = Vec::with_capacity(request.messages.len() + 1);
+    let mut payload: Vec<Value> = Vec::with_capacity(request.messages.len() + 2);
     payload.push(json!({ "role": "system", "content": full_system }));
     for message in &request.messages {
         payload.push(json!({ "role": message.role, "content": message.content }));
     }
+    // Краткое напоминание в самом конце контекста при каждом запросе.
+    payload.push(json!({ "role": "system", "content": EMOTION_TAG_REMINDER }));
 
     let endpoint = if base_url.ends_with("/chat/completions") {
         base_url.clone()

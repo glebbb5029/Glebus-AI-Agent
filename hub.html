@@ -14,11 +14,9 @@
           <div class="brand-avatar" id="brandAvatar"></div>
           <div>
             <h1>Glebus AI-Agent</h1>
-            <p class="brand-sub">Tauri v2 · лёгкий настольный помощник</p>
           </div>
         </div>
         <div class="topbar-actions">
-          <span class="badge" id="dataDirBadge" title="Папка локальных данных">app_data</span>
           <button class="btn ghost" id="saveBtn">Сохранить</button>
           <button class="btn primary" id="startPetBtn">Запустить персонажа</button>
           <button class="btn danger-icon" id="exitBtn" title="Выход">Выход</button>
@@ -41,10 +39,6 @@
               <input id="sizeSlider" type="range" min="80" max="350" step="1" value="160" />
               <div class="range-scale"><span>80</span><span>350</span></div>
             </div>
-            <p class="hint">
-              Ползунок меняет размер в реальном времени. Прозрачные отступы вокруг
-              спрайта нужны, чтобы при наклоне не обрезались уши и волосы.
-            </p>
           </section>
 
           <section class="card session-card">
@@ -57,17 +51,6 @@
               <div class="stat"><span>Выход</span><strong id="sessionOut">0</strong></div>
               <div class="stat wide"><span>Стоимость</span><strong id="sessionCost">$0.0000</strong></div>
             </div>
-            <p class="hint">Токены и стоимость считаются за текущую сессию по ценам из настроек API.</p>
-          </section>
-
-          <section class="card tips-card">
-            <h2>Подсказки</h2>
-            <ul class="tips">
-              <li>Клик по персонажу открывает пузырь чата.</li>
-              <li>Потяните персонажа за макушку — он качается как маятник.</li>
-              <li>Резкий бросок вызывает эмоцию <b>ANGRY</b> на 2 секунды.</li>
-              <li>ПКМ по персонажу — открыть этот Хаб.</li>
-            </ul>
           </section>
         </aside>
 
@@ -75,13 +58,11 @@
           <section class="card" id="apiCard">
             <div class="card-head">
               <h2>Подключение к API</h2>
-              <span class="pill">OpenAI-совместимый</span>
             </div>
             <div class="grid two">
               <label class="field">
                 <span>Base URL</span>
-                <input id="baseUrl" type="text" placeholder="https://openai.com" spellcheck="false" />
-                <small>По умолчанию автоматически приводится к <code>https://api.openai.com/v1</code>.</small>
+                <input id="baseUrl" type="text" placeholder="https://api.openai.com/v1" spellcheck="false" />
               </label>
               <label class="field">
                 <span>API Key</span>
@@ -122,7 +103,6 @@
           <section class="card" id="characterCard">
             <div class="card-head">
               <h2>Персонаж и изображения</h2>
-              <span class="pill">PNG · GIF · SVG</span>
             </div>
             <div class="emotion-grid" id="emotionGrid"></div>
 
@@ -165,12 +145,7 @@
                 <label class="field">
                   <span>Область от краёв: <b id="bgBandValue">30</b>%</span>
                   <input id="bgBand" type="range" min="0" max="100" step="1" value="30" />
-                  <small>Заливка разрешена только во внешней рамке. Центр персонажа защищён.</small>
                 </label>
-                <p class="hint">
-                  Flood Fill стартует от периметра и останавливается на контуре.
-                  Белые пряди, кружева и блики внутри персонажа не затрагиваются.
-                </p>
               </div>
             </div>
           </section>
@@ -186,7 +161,6 @@
             <label class="field">
               <span>Системный промпт</span>
               <textarea id="systemPrompt" rows="5" spellcheck="false"></textarea>
-              <small>В конец промпта автоматически добавляется строгая инструкция начинать ответ с тега [IDLE], [HAPPY], [ANGRY] или [THINKING].</small>
             </label>
           </section>
 

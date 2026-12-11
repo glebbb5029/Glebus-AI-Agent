@@ -21,6 +21,11 @@
   box-sizing: border-box;
 }
 
+/* Атрибут hidden должен побеждать любой author-display (иначе слои накладываются). */
+[hidden] {
+  display: none !important;
+}
+
 html,
 body {
   margin: 0;

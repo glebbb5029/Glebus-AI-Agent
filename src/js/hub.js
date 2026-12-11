@@ -23,7 +23,6 @@ const UI = {
   sizeValue: $("sizeValue"),
   sizePreviewHost: $("sizePreviewHost"),
   brandAvatar: $("brandAvatar"),
-  dataDirBadge: $("dataDirBadge"),
   startPetBtn: $("startPetBtn"),
   saveBtn: $("saveBtn"),
   exitBtn: $("exitBtn"),
@@ -99,14 +98,6 @@ async function init() {
     showToast(`Не удалось загрузить настройки: ${error}`, true);
   }
 
-  try {
-    const dir = await invoke("get_data_dir");
-    UI.dataDirBadge.textContent = "app_data";
-    UI.dataDirBadge.title = dir;
-  } catch {
-    /* не критично */
-  }
-
   if (config?.privacy?.clipboard_enabled) {
     invoke("set_clipboard_monitoring", { enabled: true }).catch(() => {});
   }
@@ -115,7 +106,7 @@ async function init() {
 }
 
 function applyConfigToUi(cfg) {
-  UI.baseUrl.value = cfg.api.base_url || "https://openai.com";
+  UI.baseUrl.value = cfg.api.base_url || "https://api.openai.com/v1";
   UI.apiKey.value = cfg.api.api_key || "";
   UI.contextLimit.value = cfg.api.context_limit ?? 16;
   UI.inPrice.value = cfg.api.input_price_per_1m ?? 0.15;
@@ -672,7 +663,7 @@ function removeModel() {
 
 function collectConfig() {
   const next = structuredClone(config);
-  next.api.base_url = UI.baseUrl.value.trim() || "https://openai.com";
+  next.api.base_url = UI.baseUrl.value.trim() || "https://api.openai.com/v1";
   next.api.model = UI.modelSelect.value || next.api.model;
   next.api.saved_models = Array.from(
     new Set((next.api.saved_models || []).map((m) => String(m).trim()).filter(Boolean))

@@ -20,17 +20,42 @@ const EMOTION_TAG_RE =
   /^\s*["'«»“”„`*_]*\s*\[\s*(IDLE|HAPPY|ANGRY|THINKING)\s*\]\s*["'«»“”„`*_]*\s*[:\-–—]?\s*/i;
 
 /**
+ * Строгое правило интерфейса: ответ начинается с [IDLE]/[HAPPY]/[ANGRY]/[THINKING],
+ * допускается обрамление звёздочками (**[HAPPY]**). Используется как
+ * гарантированный «вырезатель» тега перед рендером Markdown.
+ */
+export const STRICT_EMOTION_TAG_RE = /^\s*\*?\[(IDLE|HAPPY|ANGRY|THINKING)\]\*?\s*/i;
+
+/**
+ * Гарантированно вырезает ведущий тег эмоции из текста ответа.
+ * Основной проход — точное правило из ТЗ, запасной — допускает `**`, кавычки
+ * и повторные теги. Не зависит от регистра.
+ */
+export function stripEmotionTag(raw) {
+  let text = typeof raw === "string" ? raw : "";
+  let previous;
+  do {
+    previous = text;
+    text = text.replace(STRICT_EMOTION_TAG_RE, "").replace(EMOTION_TAG_RE, "");
+  } while (text !== previous);
+  return text;
+}
+
+/**
  * Извлекает тег эмоции из начала ответа.
- * Не зависит от регистра, допускает кавычки/звёздочки вокруг тега.
+ * Сначала пробует строгое правило, затем — расширенное (кавычки и т. п.).
  * @returns {{emotion: string, text: string}}
  */
 export function parseEmotionTag(raw) {
   const source = typeof raw === "string" ? raw : "";
   if (!source) return { emotion: "idle", text: "" };
-  const match = source.match(EMOTION_TAG_RE);
+
+  const match = source.match(STRICT_EMOTION_TAG_RE) || source.match(EMOTION_TAG_RE);
   if (!match) return { emotion: "idle", text: source.trim() };
-  const emotion = match[1].toLowerCase();
-  return { emotion, text: source.slice(match[0].length).replace(/^\s+/, "") };
+  return {
+    emotion: match[1].toLowerCase(),
+    text: stripEmotionTag(source).replace(/^\s+/, ""),
+  };
 }
 
 export function clamp(value, min, max) {

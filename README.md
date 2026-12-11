@@ -2,7 +2,7 @@
 
 Сверхлёгкий интерактивный ИИ-питомец для **Windows 10/11** на **Tauri v2** (Rust + HTML/CSS/Vanilla JS). Живёт поверх всех окон, качается на пружинном маятнике, реагирует эмоциями на ответы нейросети и общается через компактный пузырь чата.
 
-Версия **1.1** — полный переход с Python/PyQt6 на Tauri v2. Portable `.exe` без установщика занимает единицы мегабайт и использует системный WebView2.
+Версия **1.1.1** — полный переход с Python/PyQt6 на Tauri v2. Portable `.exe` без установщика занимает единицы мегабайт и использует системный WebView2.
 
 > Старая Python-версия сохранена в ветке [`legacy-python`](https://github.com/glebbb5029/Glebus-AI-Agent/tree/legacy-python).
 
@@ -86,8 +86,7 @@ Glebus-AI-Agent/
 │   ├── icons/
 │   ├── Cargo.toml
 │   └── tauri.conf.json
-├── scripts/make-icon.mjs     # Генератор app-icon.png без зависимостей
-├── app-icon.png              # Исходник иконки для `tauri icon`
+├── logo.png                  # Исходник иконки для `tauri icon`
 ├── vite.config.js            # Мультистраничная сборка трёх окон
 └── .github/workflows/build.yml
 ```
@@ -127,8 +126,8 @@ npm run tauri build -- --no-bundle
 Workflow `.github/workflows/build.yml` запускается по тегу `v*` или вручную из вкладки **Actions**:
 
 ```powershell
-git tag v1.1
-git push origin v1.1
+git tag v1.1.1
+git push origin v1.1.1
 ```
 
 CI на `windows-latest` соберёт portable `GlebusAIAgent.exe`, приложит его к GitHub Release и в артефакты запуска.
