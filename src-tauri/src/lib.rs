@@ -998,6 +998,8 @@ fn show_chat_impl(app: &AppHandle) -> Result<(), String> {
     chat.show()
         .map_err(|error| format!("Не удалось показать чат: {error}"))?;
     let _ = chat.set_always_on_top(true);
+    // После первого show размеры окна уже известны — уточняем позицию над макушкой.
+    let _ = position_chat_impl(app);
     let _ = chat.set_focus();
     Ok(())
 }

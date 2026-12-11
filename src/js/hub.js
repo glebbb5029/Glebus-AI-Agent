@@ -909,6 +909,7 @@ function bindEvents() {
     try {
       const session = await invoke("reset_session_usage");
       updateSession(session);
+      emitTo("chat", "usage-updated", session).catch(() => {});
       showToast("Статистика сессии сброшена");
     } catch (error) {
       showToast(`Ошибка сброса статистики: ${error}`, true);
