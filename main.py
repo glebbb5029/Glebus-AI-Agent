@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import sys
+import traceback
 
 from PyQt6.QtCore import QObject, Qt
 from PyQt6.QtGui import QAction
@@ -214,7 +215,25 @@ class DesktopAIPetApp(QObject):
         self.qt_app.quit()
 
 
+def _install_exception_guard() -> None:
+    """
+    PyQt6 аварийно завершает процесс при необработанном исключении внутри слота.
+    Перехватываем такие ошибки, чтобы персонаж никогда не исчезал с рабочего стола
+    из-за единичного сбоя в обработчике события.
+    """
+
+    def _hook(exc_type, exc_value, exc_tb) -> None:
+        if issubclass(exc_type, KeyboardInterrupt):
+            sys.__excepthook__(exc_type, exc_value, exc_tb)
+            return
+        traceback.print_exception(exc_type, exc_value, exc_tb)
+
+    sys.excepthook = _hook
+
+
 def main() -> int:
+    _install_exception_guard()
+
     # Корректная обработка дробного масштабирования Windows 10/11 (125%, 150%, 200%)
     QApplication.setHighDpiScaleFactorRoundingPolicy(
         Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
