@@ -64,6 +64,15 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Последняя сохранённая позиция оверлея на рабочем столе (None — вычислить автоматически)
         "pos_x": None,
         "pos_y": None,
+        # Удаление фона у пользовательских картинок:
+        # mode — none | flood | manual, key_color — цвет пипетки,
+        # tolerance — допуск цвета (5–100), edge_band — область удаления от краёв (0–100 %)
+        "background": {
+            "mode": "flood",
+            "key_color": "#FFFFFF",
+            "tolerance": 24,
+            "edge_band": 30,
+        },
     },
     "persona": {
         "system_prompt": (
@@ -249,6 +258,22 @@ class ConfigManager:
     @property
     def privacy(self) -> dict[str, Any]:
         return self.data["privacy"]
+
+    @property
+    def background(self) -> dict[str, Any]:
+        """Настройки удаления фона у картинок персонажа."""
+        background = self.character.get("background")
+        if not isinstance(background, dict):
+            background = {}
+            self.character["background"] = background
+        return background
+
+    def set_background(self, values: dict[str, Any]) -> None:
+        """Сохраняет настройки удаления фона в config.json."""
+        background = self.background
+        background.clear()
+        background.update(values)
+        self.save()
 
     def get_emotion_image(self, emotion: str) -> str:
         """Возвращает путь к пользовательскому изображению эмоции или пустую строку."""

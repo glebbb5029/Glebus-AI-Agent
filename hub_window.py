@@ -17,8 +17,16 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from PyQt6.QtCore import QRectF, QSize, Qt, pyqtSignal
-from PyQt6.QtGui import QCloseEvent, QColor, QMovie, QPainter, QPen, QPixmap
+from PyQt6.QtCore import QRectF, QSize, Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import (
+    QCloseEvent,
+    QColor,
+    QImage,
+    QMovie,
+    QPainter,
+    QPen,
+    QPixmap,
+)
 from PyQt6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -47,6 +55,18 @@ try:
 except ImportError:  # pragma: no cover
     QSvgRenderer = None  # type: ignore[assignment]
 
+from bg_removal import (
+    DEFAULT_EDGE_BAND,
+    DEFAULT_KEY_COLOR,
+    DEFAULT_TOLERANCE,
+    MODE_FLOOD,
+    MODE_LABELS,
+    MODE_MANUAL,
+    MODE_NONE,
+    BackgroundSettings,
+    preview_image,
+    remove_background,
+)
 from config import CONFIGURABLE_EMOTIONS, ConfigManager
 from overlay import create_app_icon, draw_default_mascot
 
@@ -57,10 +77,17 @@ BASE_PET_SIZE = 160
 class EmotionPreviewWidget(QLabel):
     """Компактный квадрат предпросмотра эмоции (пользовательская картинка или векторный смайлик)."""
 
-    def __init__(self, emotion: str, size: int = 58, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        emotion: str,
+        size: int = 58,
+        config: ConfigManager | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
         super().__init__(parent)
         self.emotion = emotion
         self._size = size
+        self._config = config
         self._movie: QMovie | None = None
         self.setFixedSize(size, size)
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -108,6 +135,17 @@ class EmotionPreviewWidget(QLabel):
             else:
                 pix = QPixmap(str(path))
                 if not pix.isNull():
+                    if self._config is not None:
+                        # Обрабатываем уменьшенную копию — миниатюра не требует полного разрешения
+                        settings = BackgroundSettings.from_config(self._config.background)
+                        if settings.mode != MODE_NONE:
+                            pix = QPixmap.fromImage(
+                                preview_image(
+                                    pix.toImage(),
+                                    settings,
+                                    max_side=(self._size - 8) * 2,
+                                )
+                            )
                     self.setPixmap(
                         pix.scaled(
                             self._size - 8,
@@ -148,6 +186,8 @@ class CharacterSizePreview(QWidget):
         self._movie: QMovie | None = None
         self._pixmap: QPixmap | None = None
         self._svg_renderer: Any = None
+        self._bg_settings = BackgroundSettings.from_config(config.background)
+        self._bg_cache: dict[int, QPixmap] = {}
         self.set_size(self._size)
 
     def set_size(self, px: int) -> None:
@@ -164,6 +204,8 @@ class CharacterSizePreview(QWidget):
             self._movie = None
         self._pixmap = None
         self._svg_renderer = None
+        self._bg_cache.clear()
+        self._bg_settings = BackgroundSettings.from_config(self.config.background)
 
         path_str = self.config.get_emotion_image("idle")
         path = Path(path_str) if path_str else None
@@ -185,7 +227,31 @@ class CharacterSizePreview(QWidget):
         else:
             pix = QPixmap(str(path))
             if not pix.isNull():
-                self._pixmap = pix
+                self._pixmap = self._apply_background(pix)
+
+    def _apply_background(self, pixmap: QPixmap) -> QPixmap:
+        """Удаляет фон у кадра предпросмотра с кэшированием по cacheKey."""
+        if pixmap.isNull() or self._bg_settings.mode == MODE_NONE:
+            return pixmap
+        cache_key = pixmap.cacheKey()
+        cached = self._bg_cache.get(cache_key)
+        if cached is not None:
+            return cached
+
+        image = pixmap.toImage()
+        limit = self._size * 2
+        if max(image.width(), image.height()) > limit:
+            image = image.scaled(
+                limit,
+                limit,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+        processed = QPixmap.fromImage(remove_background(image, self._bg_settings))
+        if len(self._bg_cache) > 120:
+            self._bg_cache.clear()
+        self._bg_cache[cache_key] = processed
+        return processed
 
     def paintEvent(self, event: Any) -> None:  # noqa: N802
         del event
@@ -203,7 +269,7 @@ class CharacterSizePreview(QWidget):
         if self._movie is not None:
             current = self._movie.currentPixmap()
             if not current.isNull():
-                self._draw_pixmap(painter, current, target)
+                self._draw_pixmap(painter, self._apply_background(current), target)
         elif self._svg_renderer is not None:
             self._draw_svg(painter, target)
         elif self._pixmap is not None:
@@ -250,6 +316,191 @@ class CharacterSizePreview(QWidget):
         self._svg_renderer.render(painter, centered)
 
 
+def _load_source_image(path_str: str) -> QImage | None:
+    """Загружает первый кадр PNG / GIF или растеризует SVG для предпросмотра фона."""
+    cleaned = (path_str or "").strip()
+    if not cleaned:
+        return None
+
+    path = Path(cleaned)
+    if not path.is_file():
+        return None
+
+    suffix = path.suffix.lower()
+    if suffix == ".gif":
+        movie = QMovie(str(path))
+        if not movie.isValid():
+            return None
+        movie.jumpToFrame(0)
+        image = movie.currentImage()
+        movie.deleteLater()
+        return None if image.isNull() else image
+
+    if suffix == ".svg" and QSvgRenderer is not None:
+        renderer = QSvgRenderer(str(path))
+        if not renderer.isValid():
+            return None
+        size = renderer.defaultSize()
+        if size.isEmpty():
+            size = QSize(256, 256)
+        image = QImage(size, QImage.Format.Format_ARGB32)
+        image.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(image)
+        renderer.render(painter)
+        painter.end()
+        return image
+
+    image = QImage(str(path))
+    return None if image.isNull() else image
+
+
+class BackgroundPreviewWidget(QWidget):
+    """
+    Предпросмотр удаления фона с пипеткой и рамкой защищённой зоны.
+
+    Показывает шахматную подложку (прозрачность), обработанное изображение и
+    пунктирную рамку, ограничивающую область, в которой разрешено удаление.
+    """
+
+    color_picked = pyqtSignal(QColor)
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._source: QImage | None = None
+        self._processed: QImage | None = None
+        self._settings = BackgroundSettings()
+        self._pipette_active = False
+        self._image_rect = QRectF()
+        self.setFixedSize(232, 232)
+        self.setToolTip(
+            "Предпросмотр удаления фона. Включите «Пипетку» и кликните по картинке, "
+            "чтобы выбрать цвет фона."
+        )
+
+    def set_source_path(self, path_str: str) -> None:
+        """Загружает исходное изображение эмоции (обычно Idle)."""
+        self._source = _load_source_image(path_str)
+        self._recompute()
+
+    def set_settings(
+        self, settings: BackgroundSettings, *, recompute: bool = True
+    ) -> None:
+        """Обновляет настройки; при recompute=False перерисовывается только рамка."""
+        self._settings = settings
+        if recompute:
+            self._recompute()
+        else:
+            self.update()
+
+    def set_pipette_active(self, active: bool) -> None:
+        """Включает режим выбора цвета кликом по превью."""
+        self._pipette_active = active
+        self.setCursor(
+            Qt.CursorShape.CrossCursor if active else Qt.CursorShape.ArrowCursor
+        )
+        self.update()
+
+    def _recompute(self) -> None:
+        if self._source is None or self._source.isNull():
+            self._processed = None
+        else:
+            self._processed = preview_image(self._source, self._settings, max_side=300)
+        self.update()
+
+    def _draw_checkerboard(self, painter: QPainter, rect: QRectF) -> None:
+        painter.save()
+        painter.setClipRect(rect)
+        painter.fillRect(rect, QColor("#0F172A"))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#16203A"))
+        cell = 10
+        row = 0
+        y = rect.top()
+        while y < rect.bottom():
+            x = rect.left() + (cell if row % 2 else 0)
+            while x < rect.right():
+                painter.drawRect(QRectF(x, y, cell, cell))
+                x += cell * 2
+            y += cell
+            row += 1
+        painter.restore()
+
+    def paintEvent(self, event: Any) -> None:  # noqa: N802
+        del event
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+
+        frame = QRectF(0.5, 0.5, self.width() - 1, self.height() - 1)
+        painter.setPen(QPen(QColor("#2A354D"), 1))
+        painter.setBrush(QColor("#0D1320"))
+        painter.drawRoundedRect(frame, 12, 12)
+
+        inner = QRectF(10, 10, self.width() - 20, self.height() - 20)
+        self._draw_checkerboard(painter, inner)
+
+        image = self._processed
+        if image is None or image.isNull():
+            self._image_rect = QRectF()
+            painter.setPen(QColor("#64748B"))
+            painter.drawText(
+                inner,
+                int(Qt.AlignmentFlag.AlignCenter),
+                "Нет изображения",
+            )
+            painter.end()
+            return
+
+        scaled = image.scaled(
+            int(inner.width()),
+            int(inner.height()),
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+        draw_w = float(scaled.width())
+        draw_h = float(scaled.height())
+        self._image_rect = QRectF(
+            inner.left() + (inner.width() - draw_w) / 2.0,
+            inner.top() + (inner.height() - draw_h) / 2.0,
+            draw_w,
+            draw_h,
+        )
+        painter.drawImage(self._image_rect, scaled)
+
+        band_ratio = max(0, min(100, int(self._settings.edge_band))) / 100.0
+        if 0.0 < band_ratio < 0.5:
+            band_px = min(draw_w, draw_h) * band_ratio
+            protected = self._image_rect.adjusted(band_px, band_px, -band_px, -band_px)
+            if protected.width() > 2 and protected.height() > 2:
+                painter.setPen(QPen(QColor("#38BDF8"), 1, Qt.PenStyle.DashLine))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawRect(protected)
+
+        painter.end()
+
+    def mousePressEvent(self, event: Any) -> None:  # noqa: N802
+        if (
+            not self._pipette_active
+            or self._source is None
+            or self._image_rect.isEmpty()
+        ):
+            super().mousePressEvent(event)
+            return
+
+        pos = event.position()
+        if not self._image_rect.contains(pos):
+            return
+
+        rel_x = (pos.x() - self._image_rect.left()) / self._image_rect.width()
+        rel_y = (pos.y() - self._image_rect.top()) / self._image_rect.height()
+        px = min(self._source.width() - 1, max(0, int(rel_x * self._source.width())))
+        py = min(self._source.height() - 1, max(0, int(rel_y * self._source.height())))
+
+        color = self._source.pixelColor(px, py)
+        if color.isValid():
+            self.color_picked.emit(color)
+
+
 class HubWindow(QMainWindow):
     """
     Главное окно управления и настроек Glebus AI-Agent.
@@ -278,6 +529,7 @@ class HubWindow(QMainWindow):
 
         self._emotion_previews: dict[str, EmotionPreviewWidget] = {}
         self._emotion_path_labels: dict[str, QLabel] = {}
+        self._bg_color_hex: str = DEFAULT_KEY_COLOR
 
         self._apply_theme()
         self._build_ui()
@@ -618,7 +870,7 @@ class HubWindow(QMainWindow):
         grid.setVerticalSpacing(8)
 
         for row_idx, (emotion_key, emotion_label) in enumerate(CONFIGURABLE_EMOTIONS):
-            preview = EmotionPreviewWidget(emotion_key, size=56)
+            preview = EmotionPreviewWidget(emotion_key, size=56, config=self.config)
             self._emotion_previews[emotion_key] = preview
             grid.addWidget(preview, row_idx, 0)
 
@@ -688,6 +940,111 @@ class HubWindow(QMainWindow):
         )
         preview_row.addWidget(preview_hint, stretch=1)
         layout.addLayout(preview_row)
+
+        layout.addWidget(self._build_background_group())
+
+        return group
+
+    def _build_background_group(self) -> QGroupBox:
+        """Блок настроек удаления фона у пользовательских картинок."""
+        group = QGroupBox("Фон изображений персонажа")
+        layout = QVBoxLayout(group)
+        layout.setSpacing(8)
+
+        hint = QLabel(
+            "Умное удаление работает только от краёв картинки, поэтому белые детали "
+            "внутри контура персонажа (прядь волос, блики, одежда) остаются целыми."
+        )
+        hint.setWordWrap(True)
+        hint.setStyleSheet("color: #94A3B8; font-size: 12px; background: transparent;")
+        layout.addWidget(hint)
+
+        mode_row = QHBoxLayout()
+        mode_row.setSpacing(10)
+        mode_row.addWidget(QLabel("Режим фона:"))
+        self._bg_mode_combo = QComboBox()
+        for mode_key, mode_label in MODE_LABELS:
+            self._bg_mode_combo.addItem(mode_label, mode_key)
+        self._bg_mode_combo.currentIndexChanged.connect(self._on_bg_mode_changed)
+        mode_row.addWidget(self._bg_mode_combo, stretch=1)
+        layout.addLayout(mode_row)
+
+        pipette_row = QHBoxLayout()
+        pipette_row.setSpacing(10)
+        self._bg_pipette_btn = QPushButton("Пипетка")
+        self._bg_pipette_btn.setCheckable(True)
+        self._bg_pipette_btn.setFixedWidth(110)
+        self._bg_pipette_btn.setToolTip(
+            "Включите и кликните по превью, чтобы выбрать цвет фона"
+        )
+        self._bg_pipette_btn.toggled.connect(self._on_bg_pipette_toggled)
+        pipette_row.addWidget(self._bg_pipette_btn)
+
+        self._bg_color_swatch = QLabel()
+        self._bg_color_swatch.setFixedSize(26, 26)
+        pipette_row.addWidget(self._bg_color_swatch)
+
+        self._bg_color_hex_lbl = QLabel(DEFAULT_KEY_COLOR)
+        self._bg_color_hex_lbl.setStyleSheet(
+            "font-family: monospace; background: transparent;"
+        )
+        pipette_row.addWidget(self._bg_color_hex_lbl)
+        pipette_row.addStretch(1)
+        layout.addLayout(pipette_row)
+
+        tolerance_row = QHBoxLayout()
+        tolerance_row.setSpacing(10)
+        tolerance_row.addWidget(QLabel("Допуск цвета:"))
+        self._bg_tolerance_slider = QSlider(Qt.Orientation.Horizontal)
+        self._bg_tolerance_slider.setRange(5, 100)
+        self._bg_tolerance_slider.setValue(DEFAULT_TOLERANCE)
+        self._bg_tolerance_slider.valueChanged.connect(self._on_bg_tolerance_changed)
+        self._bg_tolerance_value = QLabel(str(DEFAULT_TOLERANCE))
+        self._bg_tolerance_value.setFixedWidth(40)
+        self._bg_tolerance_value.setAlignment(
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        )
+        tolerance_row.addWidget(self._bg_tolerance_slider, stretch=1)
+        tolerance_row.addWidget(self._bg_tolerance_value)
+        layout.addLayout(tolerance_row)
+
+        band_row = QHBoxLayout()
+        band_row.setSpacing(10)
+        band_row.addWidget(QLabel("Область удаления от краёв:"))
+        self._bg_band_slider = QSlider(Qt.Orientation.Horizontal)
+        self._bg_band_slider.setRange(0, 100)
+        self._bg_band_slider.setValue(DEFAULT_EDGE_BAND)
+        self._bg_band_slider.valueChanged.connect(self._on_bg_band_changed)
+        self._bg_band_value = QLabel(f"{DEFAULT_EDGE_BAND}%")
+        self._bg_band_value.setFixedWidth(48)
+        self._bg_band_value.setAlignment(
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        )
+        band_row.addWidget(self._bg_band_slider, stretch=1)
+        band_row.addWidget(self._bg_band_value)
+        layout.addLayout(band_row)
+
+        preview_row = QHBoxLayout()
+        preview_row.setSpacing(12)
+        self._bg_preview = BackgroundPreviewWidget()
+        self._bg_preview.color_picked.connect(self._on_bg_color_picked)
+        preview_row.addWidget(self._bg_preview, alignment=Qt.AlignmentFlag.AlignTop)
+        preview_hint = QLabel(
+            "Пунктирная рамка показывает защищённую внутреннюю зону: внутри неё "
+            "фон никогда не удаляется."
+        )
+        preview_hint.setWordWrap(True)
+        preview_hint.setStyleSheet(
+            "color: #94A3B8; font-size: 12px; background: transparent;"
+        )
+        preview_row.addWidget(preview_hint, stretch=1)
+        layout.addLayout(preview_row)
+
+        # Задержка, чтобы перетаскивание ползунков не пересчитывало пиксели на каждом шаге
+        self._bg_apply_timer = QTimer(self)
+        self._bg_apply_timer.setSingleShot(True)
+        self._bg_apply_timer.setInterval(160)
+        self._bg_apply_timer.timeout.connect(self._apply_background_settings)
 
         return group
 
@@ -780,6 +1137,20 @@ class HubWindow(QMainWindow):
             self._size_slider.setValue(pet_size)
             self._update_size_labels(pet_size)
 
+            background = BackgroundSettings.from_config(self.config.background)
+            self._bg_color_hex = background.key_color
+            mode_index = self._bg_mode_combo.findData(background.mode)
+            self._bg_mode_combo.setCurrentIndex(mode_index if mode_index >= 0 else 0)
+            self._bg_tolerance_slider.setValue(background.tolerance)
+            self._bg_band_slider.setValue(background.edge_band)
+            self._bg_tolerance_value.setText(str(background.tolerance))
+            self._bg_band_value.setText(f"{background.edge_band}%")
+            self._update_bg_color_swatch(background.key_color)
+            self._bg_pipette_btn.setEnabled(background.mode != MODE_NONE)
+            self._bg_pipette_btn.setChecked(False)
+            self._bg_preview.set_pipette_active(False)
+            self._bg_preview.set_settings(background)
+
             self._system_prompt_edit.setPlainText(
                 str(self.config.persona.get("system_prompt", ""))
             )
@@ -805,6 +1176,10 @@ class HubWindow(QMainWindow):
 
     def _refresh_emotion_row(self, emotion_key: str, file_path: str) -> None:
         self._emotion_previews[emotion_key].set_image_path(file_path)
+        if emotion_key == "idle":
+            background_preview = getattr(self, "_bg_preview", None)
+            if background_preview is not None:
+                background_preview.set_source_path(file_path)
         label = self._emotion_path_labels[emotion_key]
         if file_path:
             label.setText(Path(file_path).name)
@@ -897,6 +1272,84 @@ class HubWindow(QMainWindow):
         self._size_value_lbl.setText(f"{multiplier:.1f}x")
         self._size_value_lbl.setToolTip(f"{value} px")
         self._size_preview.set_size(value)
+
+    # --- Обработчики настроек фона ---
+
+    def _current_background_settings(self) -> BackgroundSettings:
+        return BackgroundSettings(
+            mode=str(self._bg_mode_combo.currentData() or MODE_FLOOD),
+            key_color=self._bg_color_hex,
+            tolerance=int(self._bg_tolerance_slider.value()),
+            edge_band=int(self._bg_band_slider.value()),
+        )
+
+    def _update_bg_color_swatch(self, color_hex: str) -> None:
+        self._bg_color_swatch.setStyleSheet(
+            f"background-color: {color_hex}; border: 1px solid #2A354D; "
+            "border-radius: 6px;"
+        )
+        self._bg_color_hex_lbl.setText(color_hex)
+
+    def _apply_background_settings(self) -> None:
+        """Сохраняет настройки фона и обновляет предпросмотры и оверлей."""
+        settings = self._current_background_settings()
+        self._bg_preview.set_settings(settings)
+        if self._loading_ui:
+            return
+        self.config.set_background(settings.to_config())
+        self._refresh_all_emotion_previews()
+        self.settings_changed.emit()
+
+    def _refresh_all_emotion_previews(self) -> None:
+        for emotion_key, _label in CONFIGURABLE_EMOTIONS:
+            self._refresh_emotion_row(
+                emotion_key, self.config.get_emotion_image(emotion_key)
+            )
+        pet_size = int(self.config.character.get("size", BASE_PET_SIZE) or BASE_PET_SIZE)
+        self._size_preview.set_size(pet_size)
+
+    def _on_bg_mode_changed(self, _index: int) -> None:
+        mode = str(self._bg_mode_combo.currentData() or MODE_FLOOD)
+        self._bg_pipette_btn.setEnabled(mode != MODE_NONE)
+        if mode == MODE_NONE:
+            self._bg_pipette_btn.setChecked(False)
+        self._bg_preview.set_pipette_active(self._bg_pipette_btn.isChecked())
+        self._apply_background_settings()
+
+    def _on_bg_pipette_toggled(self, checked: bool) -> None:
+        self._bg_preview.set_pipette_active(checked)
+
+    def _on_bg_color_picked(self, color: QColor) -> None:
+        if not color.isValid():
+            return
+        self._bg_color_hex = color.name(QColor.NameFormat.HexRgb).upper()
+        self._update_bg_color_swatch(self._bg_color_hex)
+        self._bg_pipette_btn.setChecked(False)
+
+        # Выбор цвета пипеткой переводит обработку в ручной режим
+        manual_index = self._bg_mode_combo.findData(MODE_MANUAL)
+        if manual_index >= 0 and self._bg_mode_combo.currentIndex() != manual_index:
+            self._bg_mode_combo.setCurrentIndex(manual_index)
+        self._apply_background_settings()
+
+    def _on_bg_tolerance_changed(self, value: int) -> None:
+        self._bg_tolerance_value.setText(str(value))
+        if self._loading_ui:
+            return
+        self._bg_preview.set_settings(
+            self._current_background_settings(), recompute=False
+        )
+        self._bg_apply_timer.start()
+
+    def _on_bg_band_changed(self, value: int) -> None:
+        self._bg_band_value.setText(f"{value}%")
+        if self._loading_ui:
+            return
+        # Рамку защищённой зоны обновляем сразу, пиксели — после короткой паузы
+        self._bg_preview.set_settings(
+            self._current_background_settings(), recompute=False
+        )
+        self._bg_apply_timer.start()
 
     def _on_persona_changed(self, *_args: Any) -> None:
         if self._loading_ui:
