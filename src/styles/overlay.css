@@ -1,0 +1,110 @@
+html,
+body.overlay-body {
+  background: transparent !important;
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+  color-scheme: normal;
+}
+
+.stage {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+}
+
+.sprite-anchor {
+  position: absolute;
+  left: var(--pad-side, 48px);
+  top: var(--pad-top, 58px);
+  width: var(--pet-size, 160px);
+  height: var(--pet-size, 160px);
+  pointer-events: auto;
+}
+
+.sprite-rotate {
+  width: 100%;
+  height: 100%;
+  transform-origin: 50% 15%;
+  will-change: transform;
+}
+
+.sprite-host {
+  width: 100%;
+  height: 100%;
+  display: grid;
+  place-items: center;
+  cursor: grab;
+  touch-action: none;
+}
+
+.sprite-host.dragging {
+  cursor: grabbing;
+}
+
+.sprite-host img,
+.sprite-host svg {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+  image-rendering: auto;
+  image-rendering: high-quality;
+  -webkit-user-drag: none;
+  user-select: none;
+  pointer-events: none;
+  filter: drop-shadow(0 18px 24px rgba(0, 0, 0, 0.34));
+}
+
+.bulb {
+  position: absolute;
+  left: calc(var(--pad-side, 48px) + var(--pet-size, 160px) / 2 - 20px);
+  top: calc(var(--pad-top, 58px) - 52px);
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(253, 224, 71, 0.85);
+  background: radial-gradient(circle at 35% 30%, #243247, #101a2b 70%);
+  box-shadow: 0 0 0 6px rgba(250, 204, 21, 0.08), 0 8px 20px rgba(0, 0, 0, 0.4);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  pointer-events: auto;
+  z-index: 4;
+  padding: 0;
+  animation: bulb-pop 0.25s ease, bulb-pulse 1.8s ease-in-out 0.25s infinite;
+}
+
+.bulb[hidden] {
+  display: none;
+}
+
+.bulb svg {
+  width: 21px;
+  height: 21px;
+  stroke: #fde047;
+  stroke-width: 1.7;
+  fill: rgba(253, 224, 71, 0.35);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+@keyframes bulb-pop {
+  from {
+    transform: scale(0.6);
+    opacity: 0;
+  }
+}
+
+@keyframes bulb-pulse {
+  0%, 100% {
+    box-shadow: 0 0 0 6px rgba(250, 204, 21, 0.08), 0 8px 20px rgba(0, 0, 0, 0.4);
+  }
+  50% {
+    box-shadow: 0 0 0 10px rgba(250, 204, 21, 0.14), 0 8px 24px rgba(0, 0, 0, 0.45);
+  }
+}

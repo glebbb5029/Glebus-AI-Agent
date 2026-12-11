@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Glebus — персонаж</title>
+    <link rel="stylesheet" href="/src/styles/base.css" />
+    <link rel="stylesheet" href="/src/styles/overlay.css" />
+  </head>
+  <body class="overlay-body">
+    <div class="stage" id="stage">
+      <div class="sprite-anchor" id="spriteAnchor">
+        <div class="sprite-rotate" id="spriteRotate">
+          <div class="sprite-host" id="spriteHost"></div>
+        </div>
+      </div>
+      <button class="bulb" id="bulb" hidden title="Предложить помощь с текстом из буфера">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.5 10.9c.6.5 1 1.2 1 2h5c0-.8.4-1.5 1-2A6 6 0 0 0 12 3Z" />
+        </svg>
+      </button>
+    </div>
+    <script type="module" src="/src/js/overlay.js"></script>
+  </body>
+</html>
