@@ -156,7 +156,7 @@ class DesktopAIPetApp(QObject):
     def toggle_chat(self) -> None:
         if not self.overlay.isVisible():
             self.overlay.show()
-        self.chat.toggle_near_pet(self.overlay.geometry())
+        self.chat.toggle_near_pet(self.overlay.pet_global_rect())
 
     def _on_settings_changed(self) -> None:
         self.overlay.apply_config()
@@ -164,7 +164,7 @@ class DesktopAIPetApp(QObject):
 
     def _on_pet_moved(self) -> None:
         if self.chat.isVisible():
-            self.chat.position_near_pet(self.overlay.geometry())
+            self.chat.position_near_pet(self.overlay.pet_global_rect())
 
     def _on_clipboard_changed(self) -> None:
         """
@@ -193,7 +193,7 @@ class DesktopAIPetApp(QObject):
 
     def _on_clipboard_bulb_clicked(self, text: str) -> None:
         """При клике по лампочке открывает чат с кнопками подтверждения действия."""
-        self.chat.offer_clipboard_text(text, self.overlay.geometry())
+        self.chat.offer_clipboard_text(text, self.overlay.pet_global_rect())
 
     def _on_tray_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
         if reason in (
