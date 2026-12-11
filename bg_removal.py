@@ -2,13 +2,17 @@
 Удаление фона у пользовательских изображений персонажа.
 
 Режимы (хранятся в config.json → character.background.mode):
+- MODE_AUTO   — «Авто» (по умолчанию): если у PNG уже есть прозрачный фон
+                (хотя бы 1 % пикселей по периметру имеют alpha == 0), картинка
+                используется БЕЗ любой обработки. Для непрозрачных изображений
+                выполняется умная заливка от краёв;
 - MODE_NONE   — «Не удалять фон»: пиксели не изменяются вообще;
-- MODE_FLOOD  — «Умное удаление от краёв»: заливка (flood fill) стартует только
-                от периметра картинки и останавливается на контуре персонажа,
-                поэтому белые детали внутри контура (прядь волос, блики, одежда)
-                остаются нетронутыми;
-- MODE_MANUAL — «Пипетка + настройка области»: тот же алгоритм заливки, но по
-                цвету, который пользователь выбрал пипеткой вручную.
+- MODE_MANUAL — «Пипетка + область от краёв»: заливка по цвету, выбранному
+                пипеткой вручную.
+
+Заливка (flood fill) стартует только от периметра картинки и останавливается
+на тёмном контуре персонажа, поэтому белые детали внутри контура (прядь волос,
+кружева, блики, одежда) остаются нетронутыми.
 
 Параметр edge_band (0–100 %) ограничивает заливку внешней рамкой изображения:
 при 30 % удаление разрешено только в пределах внешних 30 % от границ картинки,
@@ -23,23 +27,30 @@ from typing import Any
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QColor, QImage, QPixmap
 
+MODE_AUTO = "auto"
 MODE_NONE = "none"
-MODE_FLOOD = "flood"
 MODE_MANUAL = "manual"
+# Устаревшее значение режима: старые config.json сохраняли "flood".
+# При чтении оно автоматически превращается в MODE_AUTO.
+MODE_FLOOD = "flood"
 
-# Подписи для выпадающего списка в Хабе настроек
 MODE_LABELS: tuple[tuple[str, str], ...] = (
-    (MODE_NONE, "Не удалять фон (оставить как есть)"),
-    (MODE_FLOOD, "Умное удаление от краёв (Flood Fill)"),
-    (MODE_MANUAL, "Пипетка + настройка области"),
+    (
+        MODE_AUTO,
+        "Авто (не трогать прозрачные PNG, умный Flood Fill для непрозрачных)",
+    ),
+    (MODE_NONE, "Не удалять фон (оставить оригинал)"),
+    (MODE_MANUAL, "Пипетка + область от краёв"),
 )
 
 DEFAULT_KEY_COLOR = "#FFFFFF"
 DEFAULT_TOLERANCE = 24
 DEFAULT_EDGE_BAND = 30
 
-# Пиксели с такой и меньшей альфой считаются уже прозрачными и пропускаются заливкой
+# Пиксели с такой и меньшей альфой считаются уже прозрачными
 _TRANSPARENT_ALPHA = 8
+# Достаточно 1 % прозрачных пикселей на периметре, чтобы считать PNG готовым
+_MIN_PERIMETER_TRANSPARENT_RATIO = 0.01
 
 
 def _clamp_int(value: Any, low: int, high: int, fallback: int) -> int:
@@ -54,7 +65,7 @@ def _clamp_int(value: Any, low: int, high: int, fallback: int) -> int:
 class BackgroundSettings:
     """Настройки удаления фона, общие для Хаба и оверлея."""
 
-    mode: str = MODE_FLOOD
+    mode: str = MODE_AUTO
     key_color: str = DEFAULT_KEY_COLOR
     tolerance: int = DEFAULT_TOLERANCE
     edge_band: int = DEFAULT_EDGE_BAND
@@ -64,9 +75,11 @@ class BackgroundSettings:
         """Собирает настройки из словаря config.json с безопасными значениями по умолчанию."""
         data = raw if isinstance(raw, dict) else {}
 
-        mode = str(data.get("mode", MODE_FLOOD) or MODE_FLOOD).strip().lower()
-        if mode not in (MODE_NONE, MODE_FLOOD, MODE_MANUAL):
-            mode = MODE_FLOOD
+        mode = str(data.get("mode", MODE_AUTO) or MODE_AUTO).strip().lower()
+        if mode == MODE_FLOOD:
+            mode = MODE_AUTO
+        if mode not in (MODE_AUTO, MODE_NONE, MODE_MANUAL):
+            mode = MODE_AUTO
 
         color = QColor(str(data.get("key_color", DEFAULT_KEY_COLOR) or DEFAULT_KEY_COLOR))
         if not color.isValid():
@@ -102,12 +115,60 @@ def _image_bytes(image: QImage) -> bytearray:
 
 
 def image_has_transparency(image: QImage) -> bool:
-    """Проверяет, есть ли в изображении реально прозрачные пиксели."""
+    """
+    Проверяет, есть ли у изображения уже готовый прозрачный фон.
+
+    Сканируется только периметр картинки (рамка в 1 пиксель). Если хотя бы
+    1 % этих пикселей имеют alpha == 0, PNG считается прозрачным: в режиме
+    «Авто» он загружается как есть, без какой-либо замены белого цвета —
+    поэтому белая прядь, кружева и блики внутри персонажа не исчезают.
+    """
     if image.isNull() or not image.hasAlphaChannel():
         return False
+
     source = image.convertToFormat(QImage.Format.Format_RGBA8888)
-    alpha = _image_bytes(source)[3::4]
-    return bool(alpha) and min(alpha) < 250
+    width, height = source.width(), source.height()
+    if width < 2 or height < 2:
+        return False
+
+    bytes_per_line = source.bytesPerLine()
+    data = _image_bytes(source)
+
+    total = 2 * width + 2 * (height - 2)
+    transparent = 0
+
+    bottom_row = (height - 1) * bytes_per_line
+    for x in range(width):
+        if data[x * 4 + 3] <= _TRANSPARENT_ALPHA:
+            transparent += 1
+        if data[bottom_row + x * 4 + 3] <= _TRANSPARENT_ALPHA:
+            transparent += 1
+
+    right_col = (width - 1) * 4
+    for y in range(1, height - 1):
+        row = y * bytes_per_line
+        if data[row + 3] <= _TRANSPARENT_ALPHA:
+            transparent += 1
+        if data[row + right_col + 3] <= _TRANSPARENT_ALPHA:
+            transparent += 1
+
+    if transparent <= 0:
+        return False
+    return transparent >= total * _MIN_PERIMETER_TRANSPARENT_RATIO
+
+
+def needs_background_removal(image: QImage, settings: BackgroundSettings) -> bool:
+    """
+    Нужно ли вообще обрабатывать изображение в текущем режиме.
+
+    В режиме «Авто» прозрачные PNG (готовый альфа-канал на периметре) не
+    обрабатываются — это сохраняет исходное качество и белые детали персонажа.
+    """
+    if image.isNull() or settings.mode == MODE_NONE:
+        return False
+    if settings.mode == MODE_AUTO and image_has_transparency(image):
+        return False
+    return True
 
 
 def _flood_fill_from_edges(
@@ -147,8 +208,10 @@ def _flood_fill_from_edges(
         return x < band_px or x >= right_limit or y < band_px or y >= bottom_limit
 
     def matches(index: int) -> bool:
+        # Уже прозрачные пиксели не участвуют в заливке: мы не проходим сквозь
+        # готовый альфа-канал к белым деталям персонажа (волосы, кружева).
         if data[index + 3] <= _TRANSPARENT_ALPHA:
-            return True
+            return False
         dr = data[index] - key_r
         dg = data[index + 1] - key_g
         db = data[index + 2] - key_b
@@ -211,10 +274,11 @@ def remove_background(image: QImage, settings: BackgroundSettings) -> QImage:
     """
     Возвращает копию изображения с удалённым фоном.
 
-    Если режим — «не удалять фон» или ничего не было удалено, возвращается
-    исходный объект QImage без изменений.
+    В режиме «Авто» прозрачные PNG возвращаются без изменений. Если режим —
+    «не удалять фон» или ничего не было удалено, также возвращается исходный
+    объект QImage.
     """
-    if image.isNull() or settings.mode == MODE_NONE:
+    if not needs_background_removal(image, settings):
         return image
 
     source = image.convertToFormat(QImage.Format.Format_RGBA8888)
@@ -246,8 +310,10 @@ def remove_background(image: QImage, settings: BackgroundSettings) -> QImage:
     if removed == 0:
         return image
 
+    # Держим буфер живым до копирования: QImage не владеет переданной памятью
+    buffer_data = bytes(data)
     result = QImage(
-        bytes(data), width, height, bytes_per_line, QImage.Format.Format_RGBA8888
+        buffer_data, width, height, bytes_per_line, QImage.Format.Format_RGBA8888
     )
     return result.copy()
 
@@ -257,10 +323,24 @@ def apply_to_pixmap(pixmap: QPixmap, settings: BackgroundSettings) -> QPixmap:
     if pixmap.isNull() or settings.mode == MODE_NONE:
         return pixmap
     image = pixmap.toImage()
+    if not needs_background_removal(image, settings):
+        return pixmap
     processed = remove_background(image, settings)
     if processed is image:
         return pixmap
     return QPixmap.fromImage(processed)
+
+
+def _scaled_copy(image: QImage, max_side: int) -> QImage:
+    """Возвращает уменьшенную копию для превью (или исходник, если он меньше)."""
+    if max(image.width(), image.height()) <= max_side:
+        return image
+    return image.scaled(
+        max_side,
+        max_side,
+        Qt.AspectRatioMode.KeepAspectRatio,
+        Qt.TransformationMode.SmoothTransformation,
+    )
 
 
 def preview_image(
@@ -269,18 +349,16 @@ def preview_image(
     """
     Уменьшенная копия для быстрого предпросмотра в Хабе.
 
-    Сначала масштабируем, потом заливаем — так ползунки остаются отзывчивыми
-    даже на больших исходниках.
+    Прозрачные PNG (режим «Авто») и режим «не удалять фон» только масштабируются
+    один раз — без повторной обработки и потери качества. Для непрозрачных
+    изображений заливка выполняется на уменьшенной копии, чтобы ползунки
+    оставались отзывчивыми даже на больших исходниках.
     """
-    if image.isNull() or settings.mode == MODE_NONE:
+    if image.isNull():
         return image
 
-    scaled = image
-    if max(image.width(), image.height()) > max_side:
-        scaled = image.scaled(
-            max_side,
-            max_side,
-            Qt.AspectRatioMode.KeepAspectRatio,
-            Qt.TransformationMode.SmoothTransformation,
-        )
+    scaled = _scaled_copy(image, max_side)
+    if not needs_background_removal(image, settings):
+        return scaled
     return remove_background(scaled, settings)
+
