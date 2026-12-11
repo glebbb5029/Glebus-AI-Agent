@@ -452,9 +452,9 @@
 
 /* ---- Редизайн: левая навигация + вкладки (v1.2.0) ---- */
 .hub-shell {
-  display: grid;
-  grid-template-columns: 196px minmax(0, 1fr);
-  gap: 18px;
+  /* Rail фиксирован (position: fixed) и НЕ занимает ячейку грида —
+     поэтому сетка здесь одноколоночная, а отступ слева делает .hub-shell ниже. */
+  display: block;
   max-width: none;
   margin: 0;
   padding: 0 22px 40px 0;
@@ -514,8 +514,9 @@
 .agent-row, .dialog-row, .running-row {
   display: flex; align-items: center; gap: 12px;
   background: #1e1728; border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px;
+  min-width: 0; flex-wrap: wrap;
 }
-.agent-row-main, .dialog-row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.agent-row-main, .dialog-row-main { flex: 1 1 200px; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .agent-row-name, .dialog-row-title { font-weight: 650; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .agent-row small, .dialog-row small { color: var(--muted); font-size: 11px; }
 .agent-row-actions, .dialog-row-actions { display: flex; gap: 6px; flex-wrap: wrap; }
@@ -546,7 +547,6 @@
 .mini-composer { border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; color: var(--muted); font-size: 12px; background: rgba(20,16,24,.6); }
 
 @media (max-width: 1080px) {
-  .hub-shell { grid-template-columns: 160px minmax(0, 1fr); }
   .rail-fixed { width: 160px; }
   .hub-shell { padding-left: 178px; }
   .editor-layout { grid-template-columns: 1fr; }
