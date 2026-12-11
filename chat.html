@@ -11,24 +11,38 @@
     <div class="chat-shell">
       <header class="chat-head" data-tauri-drag-region>
         <div class="chat-brand">
-          <span class="dot"></span>
-          <div>
-            <strong>Glebus</strong>
+          <span class="dot" id="agentDot"></span>
+          <div class="chat-brand-text">
+            <div class="chat-title-row">
+              <strong id="agentName">Glebus</strong>
+              <span class="chat-title-sep">·</span>
+              <input id="chatTitleInput" class="chat-title-input" type="text" value="Новый диалог" maxlength="80" spellcheck="false" title="Название этого диалога — можно изменить" />
+              <button class="icon-btn mini" id="renameBtn" title="Сохранить название диалога">✎</button>
+            </div>
             <small id="modelPill">модель</small>
           </div>
         </div>
         <div class="chat-head-actions">
           <span class="chat-stats" id="sessionMini">0 / 0 токенов</span>
+          <button class="icon-btn" id="chatsBtn" title="Диалоги">☰</button>
           <button class="icon-btn" id="newChatBtn" title="Новый диалог">＋</button>
           <button class="icon-btn" id="hubBtn" title="Настройки">⚙</button>
           <button class="icon-btn" id="closeChatBtn" title="Скрыть">✕</button>
         </div>
       </header>
 
+      <section class="chats-panel" id="chatsPanel" hidden>
+        <div class="chats-panel-head">
+          <strong>Диалоги этого персонажа</strong>
+          <button class="icon-btn mini" id="closeChatsBtn" title="Закрыть">✕</button>
+        </div>
+        <div class="chats-list" id="chatsList"></div>
+      </section>
+
       <main class="messages" id="messages">
         <div class="empty-state" id="emptyState">
           <div class="empty-emoji">💬</div>
-          <p>Привет! Я Glebus. Спросите что-нибудь — персонаж отреагирует эмоцией.</p>
+          <p id="emptyText">Привет! Я Glebus. Спросите что-нибудь — персонаж отреагирует эмоцией.</p>
         </div>
       </main>
 

@@ -1,0 +1,1 @@
+CRITICAL: DO NOT output any progress messages, status updates, or commentary between tool calls. Output ONLY tool calls until the entire task is 100% finished. Only write a text response at the very end when everything is done.

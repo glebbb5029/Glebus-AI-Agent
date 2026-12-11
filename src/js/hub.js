@@ -3,14 +3,19 @@ import { emitTo, listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 
 import {
+  APPEARANCE_PRESETS,
+  agentEmotions,
+  applyAppearance,
   clamp,
   debounce,
   extFromDataUrl,
   formatCost,
+  formatDateTime,
   formatTokens,
   isVectorOrAnimated,
   loadImage,
   mascotSVG,
+  normalizeAppearance,
   normalizeEmotions,
   showToast,
 } from "./shared.js";
@@ -22,8 +27,44 @@ const UI = {
   sizeValue: $("sizeValue"),
   sizePreviewHost: $("sizePreviewHost"),
   brandAvatar: $("brandAvatar"),
-  startPetBtn: $("startPetBtn"),
   saveBtn: $("saveBtn"),
+  tabTitle: $("tabTitle"),
+  tabSubtitle: $("tabSubtitle"),
+  agentsList: $("agentsList"),
+  agentsCount: $("agentsCount"),
+  addAgentBtn: $("addAgentBtn"),
+  newAgentName: $("newAgentName"),
+  launchAgentSelect: $("launchAgentSelect"),
+  launchChatMode: $("launchChatMode"),
+  launchAgentBtn: $("launchAgentBtn"),
+  launchAllBtn: $("launchAllBtn"),
+  runningList: $("runningList"),
+  dialogsAgentFilter: $("dialogsAgentFilter"),
+  refreshDialogsBtn: $("refreshDialogsBtn"),
+  dialogsList: $("dialogsList"),
+  dlgTotalChats: $("dlgTotalChats"),
+  dlgTotalMessages: $("dlgTotalMessages"),
+  dlgTotalTokens: $("dlgTotalTokens"),
+  dlgTotalCost: $("dlgTotalCost"),
+  editorAgentSelect: $("editorAgentSelect"),
+  editorAgentName: $("editorAgentName"),
+  renameAgentBtn: $("renameAgentBtn"),
+  deleteAgentBtn: $("deleteAgentBtn"),
+  appearancePreset: $("appearancePreset"),
+  appearanceAccent: $("appearanceAccent"), appearanceAccentHex: $("appearanceAccentHex"),
+  appearanceBg: $("appearanceBg"), appearanceBgHex: $("appearanceBgHex"),
+  appearancePanel: $("appearancePanel"), appearancePanelHex: $("appearancePanelHex"),
+  appearanceText: $("appearanceText"), appearanceTextHex: $("appearanceTextHex"),
+  appearanceChatBg: $("appearanceChatBg"), appearanceChatBgHex: $("appearanceChatBgHex"),
+  appearanceChatUser: $("appearanceChatUser"), appearanceChatUserHex: $("appearanceChatUserHex"),
+  appearanceChatAssistant: $("appearanceChatAssistant"), appearanceChatAssistantHex: $("appearanceChatAssistantHex"),
+  appearanceChatPos: $("appearanceChatPos"),
+  appearanceThoughtPos: $("appearanceThoughtPos"),
+  appearanceChatWidth: $("appearanceChatWidth"), appearanceChatWidthValue: $("appearanceChatWidthValue"),
+  appearanceChatHeight: $("appearanceChatHeight"), appearanceChatHeightValue: $("appearanceChatHeightValue"),
+  appearanceFontSize: $("appearanceFontSize"), appearanceFontSizeValue: $("appearanceFontSizeValue"),
+  appearanceRadius: $("appearanceRadius"), appearanceRadiusValue: $("appearanceRadiusValue"),
+  appearancePreview: $("appearancePreview"),
   exitBtn: $("exitBtn"),
   sessionIn: $("sessionIn"),
   sessionOut: $("sessionOut"),
@@ -69,6 +110,9 @@ const UI = {
 let config = null;
 /** Секретный ключ, введённый вручную: живёт только в памяти этой сессии. */
 let literalApiKey = "";
+let editingAgentId = "main";
+let runningInstances = [];
+let allChatsCache = [];
 let emotions = normalizeEmotions(null);
 let activeEmotion = emotions[0].id;
 let pipetteActive = false;
@@ -81,17 +125,52 @@ const images = {};
 // Инициализация
 // ---------------------------------------------------------------------------
 
+const TAB_META = {
+  agents: ["Персонажи", "Управление персонажами и их процессами"],
+  launch: ["Запуск", "Старт нового персонажа — с историей или с чистого листа"],
+  dialogs: ["Диалоги", "История переписок и статистика по токенам"],
+  editor: ["Редактор персонажа", "Внешность, эмоции, характер и подключение API"],
+  appearance: ["Персонализация", "Цвета, темы, размеры и расположение пузырей"],
+};
+
+function switchTab(tab) {
+  document.querySelectorAll(".rail-btn[data-tab]").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
+  document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("active", p.dataset.panel === tab));
+  const meta = TAB_META[tab] || TAB_META.agents;
+  if (UI.tabTitle) UI.tabTitle.textContent = meta[0];
+  if (UI.tabSubtitle) UI.tabSubtitle.textContent = meta[1];
+  if (tab === "dialogs") loadDialogs().catch(() => {});
+  if (tab === "agents" || tab === "launch") refreshRunning().catch(() => {});
+}
+
+async function refreshRunning() {
+  try { runningInstances = await invoke("list_instances"); } catch { runningInstances = []; }
+  renderAgentsList();
+  renderRunningList();
+  renderAgentSelects();
+}
+
+function agentById(id) {
+  return (config?.agents || []).find((a) => a.id === id) || config?.agents?.[0] || null;
+}
+
+function isRunning(id) { return runningInstances.includes(id); }
+
 async function init() {
   UI.brandAvatar.innerHTML = mascotSVG("idle");
   bindEvents();
+  bindTabs();
 
   try {
     config = await invoke("load_config");
+    editingAgentId = agentById(editingAgentId)?.id || "main";
     applyConfigToUi(config);
     await loadAllImages();
     renderSizePreview();
     await renderBackgroundPreview();
     updateSession(config.session || {});
+    await refreshRunning();
+    await loadDialogs();
   } catch (error) {
     showToast(`Не удалось загрузить настройки: ${error}`, true);
   }
@@ -101,10 +180,16 @@ async function init() {
   }
 
   await listen("usage-updated", (event) => updateSession(event.payload || {}));
+  await listen("instances-changed", async () => { await refreshRunning(); });
+  await listen("chats-changed", async () => { await loadDialogs(); });
 }
 
 function applyConfigToUi(cfg) {
-  emotions = normalizeEmotions(cfg.character?.emotions);
+  const agent = agentById(editingAgentId);
+  emotions = normalizeEmotions(agent?.emotions ?? cfg.character?.emotions);
+  renderAgentSelects();
+  renderAppearanceUi(normalizeAppearance(cfg.appearance));
+  applyAppearance(cfg.appearance);
   if (!emotions.some((item) => item.id === activeEmotion)) {
     activeEmotion = emotions[0].id;
   }
@@ -120,7 +205,7 @@ function applyConfigToUi(cfg) {
   UI.outPrice.value = cfg.api.output_price_per_1m ?? 0.6;
   renderModelSelect();
 
-  const character = cfg.character || {};
+  const character = agent || cfg.character || {};
   const size = clamp(Number(character.size) || 160, 80, 350);
   UI.sizeSlider.value = size;
   UI.sizeValue.textContent = `${size} px`;
@@ -135,8 +220,9 @@ function applyConfigToUi(cfg) {
   UI.bgBand.value = clamp(Number(bg.edge_band) || 0, 0, 100);
   UI.bgBandValue.textContent = UI.bgBand.value;
 
-  UI.systemPrompt.value = cfg.persona?.system_prompt || "";
-  UI.grumpyMode.checked = Boolean(cfg.persona?.grumpy_mode);
+  UI.systemPrompt.value = agent?.system_prompt ?? cfg.persona?.system_prompt ?? "";
+  UI.grumpyMode.checked = Boolean(agent?.grumpy_mode ?? cfg.persona?.grumpy_mode);
+  if (UI.editorAgentName) UI.editorAgentName.value = agent?.name || "Glebus";
 
   UI.clipboardToggle.checked = Boolean(cfg.privacy?.clipboard_enabled);
   UI.privacyState.textContent = UI.clipboardToggle.checked ? "включено" : "выключено";
@@ -167,12 +253,12 @@ async function loadAllImages() {
       let processed = null;
       let original = null;
       try {
-        processed = await invoke("get_emotion_image", { emotion });
+        processed = await invoke("get_emotion_image", { emotion, agentId: editingAgentId });
       } catch {
         processed = null;
       }
       try {
-        original = await invoke("get_original_image", { emotion });
+        original = await invoke("get_original_image", { emotion, agentId: editingAgentId });
       } catch {
         original = null;
       }
@@ -289,10 +375,7 @@ async function addEmotion() {
   const id = uniqueEmotionId();
   emotions.push({ id, name });
   images[id] = { processed: null, original: null, ext: "" };
-  if (!config.character) config.character = {};
-  config.character.emotions = emotions;
-  if (!config.character.images) config.character.images = {};
-  config.character.images[id] = "";
+  syncEditingAgentToConfig();
   activeEmotion = id;
   UI.newEmotionName.value = "";
   buildEmotionCards();
@@ -307,11 +390,10 @@ async function removeEmotion(id) {
   const removed = emotions.find((item) => item.id === id);
   emotions = emotions.filter((item) => item.id !== id);
   delete images[id];
-  config.character.emotions = emotions;
-  if (config.character.images) delete config.character.images[id];
+  syncEditingAgentToConfig();
   if (activeEmotion === id) activeEmotion = emotions[0].id;
   try {
-    await invoke("clear_emotion_image", { emotion: id });
+    await invoke("clear_emotion_image", { emotion: id, agentId: editingAgentId });
   } catch {
     /* файла могло не быть */
   }
@@ -340,7 +422,7 @@ async function renameEmotion(id, value) {
     return;
   }
   emo.name = name;
-  config.character.emotions = emotions;
+  syncEditingAgentToConfig();
   buildEmotionCards();
   await saveConfig(true);
   showToast(`Эмоция переименована в «${name}»`);
@@ -641,14 +723,14 @@ async function applyBackgroundToActiveImage() {
     const img = await loadImage(info.original);
     const result = processRaster(img, 1600);
     const finalUrl = result.changed ? result.canvas.toDataURL("image/png") : info.original;
-    await invoke("save_emotion_image", { emotion: activeEmotion, dataUrl: finalUrl });
-    const processed = await invoke("get_emotion_image", { emotion: activeEmotion });
+    await invoke("save_emotion_image", { emotion: activeEmotion, dataUrl: finalUrl, agentId: editingAgentId });
+    const processed = await invoke("get_emotion_image", { emotion: activeEmotion, agentId: editingAgentId });
     images[activeEmotion].processed = processed || finalUrl;
     images[activeEmotion].ext = extFromDataUrl(images[activeEmotion].processed);
     updateEmotionCard(activeEmotion);
     renderSizePreview();
     await renderBackgroundPreview();
-    await emitTo("overlay", "config-changed");
+    await emitTo(`ov-${editingAgentId}`, "config-changed").catch(() => {});
     showToast(
       result.changed
         ? `Фон для «${emotionName(activeEmotion)}» удалён`
@@ -687,7 +769,7 @@ async function uploadImage(emotion) {
     }
 
     const ext = extFromDataUrl(dataUrl);
-    await invoke("save_original_image", { emotion, dataUrl });
+    await invoke("save_original_image", { emotion, dataUrl, agentId: editingAgentId });
 
     let finalUrl = dataUrl;
     if (!isVectorOrAnimated(ext)) {
@@ -696,9 +778,9 @@ async function uploadImage(emotion) {
       if (result.changed) finalUrl = result.canvas.toDataURL("image/png");
     }
 
-    await invoke("save_emotion_image", { emotion, dataUrl: finalUrl });
-    const processed = await invoke("get_emotion_image", { emotion });
-    const original = await invoke("get_original_image", { emotion });
+    await invoke("save_emotion_image", { emotion, dataUrl: finalUrl, agentId: editingAgentId });
+    const processed = await invoke("get_emotion_image", { emotion, agentId: editingAgentId });
+    const original = await invoke("get_original_image", { emotion, agentId: editingAgentId });
     images[emotion] = {
       processed: processed || finalUrl,
       original: original || dataUrl,
@@ -706,7 +788,7 @@ async function uploadImage(emotion) {
     };
     updateEmotionCard(emotion);
     selectEmotion(emotion);
-    await emitTo("overlay", "config-changed");
+    await emitTo(`ov-${editingAgentId}`, "config-changed").catch(() => {});
     showToast(`Изображение «${emotionName(emotion)}» сохранено`);
   } catch (error) {
     showToast(`Ошибка загрузки: ${error}`, true);
@@ -715,14 +797,14 @@ async function uploadImage(emotion) {
 
 async function resetImage(emotion) {
   try {
-    await invoke("clear_emotion_image", { emotion });
+    await invoke("clear_emotion_image", { emotion, agentId: editingAgentId });
     images[emotion] = { processed: null, original: null, ext: "" };
     updateEmotionCard(emotion);
     if (activeEmotion === emotion) {
       renderSizePreview();
       await renderBackgroundPreview();
     }
-    await emitTo("overlay", "config-changed");
+    await emitTo(`ov-${editingAgentId}`, "config-changed").catch(() => {});
     showToast(`Изображение «${emotionName(emotion)}» сброшено`);
   } catch (error) {
     showToast(`Ошибка сброса: ${error}`, true);
@@ -771,6 +853,35 @@ function removeModel() {
   saveConfig(true);
 }
 
+function syncEditingAgentToConfig() {
+  if (!config) return;
+  if (!Array.isArray(config.agents) || !config.agents.length) {
+    config.agents = [{
+      id: "main", name: "Glebus", created_at: Date.now(),
+      size: 160, emotions: emotions.map((i) => ({ ...i })),
+      background: getBgSettings(), images: {}, pos_x: null, pos_y: null,
+      system_prompt: config.persona?.system_prompt || "", grumpy_mode: Boolean(config.persona?.grumpy_mode),
+      last_chat_id: null,
+    }];
+  }
+  let agent = config.agents.find((a) => a.id === editingAgentId);
+  if (!agent) { agent = config.agents[0]; editingAgentId = agent.id; }
+  agent.size = clamp(Number(UI.sizeSlider?.value) || agent.size || 160, 80, 350);
+  agent.emotions = emotions.map((i) => ({ ...i }));
+  agent.background = getBgSettings();
+  if (!agent.images || typeof agent.images !== "object") agent.images = {};
+  for (const emo of emotions) if (!(emo.id in agent.images)) agent.images[emo.id] = "";
+  agent.system_prompt = UI.systemPrompt.value;
+  agent.grumpy_mode = UI.grumpyMode.checked;
+  // legacy-зеркало для совместимости старого пути main
+  if (editingAgentId === "main") {
+    config.character.size = agent.size;
+    config.character.emotions = agent.emotions;
+    config.character.background = agent.background;
+    config.character.images = agent.images;
+  }
+}
+
 function collectConfig() {
   const next = structuredClone(config);
   next.api.base_url = UI.baseUrl.value.trim() || "https://api.openai.com/v1";
@@ -785,27 +896,39 @@ function collectConfig() {
   next.api.input_price_per_1m = Math.max(0, Number(UI.inPrice.value) || 0);
   next.api.output_price_per_1m = Math.max(0, Number(UI.outPrice.value) || 0);
 
-  next.character.size = clamp(Number(UI.sizeSlider.value) || 160, 80, 350);
-  next.character.background = getBgSettings();
-  next.character.emotions = emotions.map((item) => ({ ...item }));
+  // Синхронизируем редактируемого агента из полей UI.
+  const prevConfig = config;
+  config = next;
+  syncEditingAgentToConfig();
+  const synced = structuredClone(config);
+  config = prevConfig;
+  next.agents = synced.agents;
+  next.character = synced.character;
 
   next.persona.system_prompt = UI.systemPrompt.value;
   next.persona.grumpy_mode = UI.grumpyMode.checked;
-
+  next.appearance = collectAppearance();
   next.privacy.clipboard_enabled = UI.clipboardToggle.checked;
 
   return next;
 }
 
-async function saveConfig(silent = true) {
+async function saveConfig(silent = true, opts = {}) {
   if (!config) return;
   config = collectConfig();
   try {
-    await invoke("save_config", { config });
-    await emitTo("overlay", "config-changed");
+    const saved = await invoke("save_config", { config });
+    config = saved;
+    applyAppearance(config.appearance);
+    for (const id of runningInstances.length ? runningInstances : [editingAgentId]) {
+      emitTo(`ov-${id}`, "config-changed").catch(() => {});
+      emitTo(`chat-${id}`, "config-changed").catch(() => {});
+    }
     if (!silent) showToast("Настройки сохранены");
+    return saved;
   } catch (error) {
     showToast(`Ошибка сохранения: ${error}`, true);
+    return null;
   }
 }
 
@@ -866,15 +989,309 @@ function escapeHtml(value) {
 // События интерфейса
 // ---------------------------------------------------------------------------
 
-function bindEvents() {
-  UI.startPetBtn.addEventListener("click", async () => {
-    await saveConfig(true);
-    try {
-      await invoke("launch_pet");
-    } catch (error) {
-      showToast(`Не удалось запустить персонажа: ${error}`, true);
-    }
+function bindTabs() {
+  document.querySelectorAll(".rail-btn[data-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => switchTab(btn.dataset.tab));
   });
+}
+
+function renderAgentSelects() {
+  const agents = config?.agents || [];
+  const fill = (select, withAll) => {
+    if (!select) return;
+    const prev = select.value;
+    select.innerHTML = "";
+    if (withAll) {
+      const o = document.createElement("option"); o.value = "all"; o.textContent = "Все персонажи"; select.appendChild(o);
+    }
+    for (const a of agents) {
+      const o = document.createElement("option"); o.value = a.id; o.textContent = a.name || a.id; select.appendChild(o);
+    }
+    if (prev && ([...select.options].some((o) => o.value === prev))) select.value = prev;
+  };
+  fill(UI.launchAgentSelect, false);
+  fill(UI.editorAgentSelect, false);
+  fill(UI.dialogsAgentFilter, true);
+  if (UI.editorAgentSelect) UI.editorAgentSelect.value = editingAgentId;
+  if (UI.launchAgentSelect && !UI.launchAgentSelect.value && agents.length) UI.launchAgentSelect.value = editingAgentId;
+  if (UI.agentsCount) UI.agentsCount.textContent = `${agents.length} персоны`;
+}
+
+function uniqueAgentId() {
+  const used = new Set((config?.agents || []).map((a) => a.id));
+  let i = 2;
+  while (used.has(`agent${i}`)) i++;
+  return `agent${i}`;
+}
+
+async function createAgent(name) {
+  const clean = String(name || "").replace(/\s+/g, " ").trim().slice(0, 48) || `Персонаж ${(config?.agents?.length || 0) + 1}`;
+  const base = agentById(editingAgentId) || config?.agents?.[0];
+  const agent = {
+    id: uniqueAgentId(), name: clean, created_at: Date.now(),
+    size: base?.size || 160,
+    emotions: structuredClone(base?.emotions?.length ? base.emotions : emotions),
+    background: structuredClone(base?.background || getBgSettings()),
+    images: {}, pos_x: null, pos_y: null,
+    system_prompt: base?.system_prompt || UI.systemPrompt.value || "",
+    grumpy_mode: Boolean(base?.grumpy_mode ?? UI.grumpyMode.checked),
+    last_chat_id: null,
+  };
+  for (const e of agent.emotions) agent.images[e.id] = structuredClone(base?.images?.[e.id] || "");
+  config.agents = [...(config.agents || []), agent];
+  editingAgentId = agent.id;
+  await saveConfig(true);
+  applyConfigToUi(config);
+  await loadAllImages();
+  renderSizePreview();
+  await renderBackgroundPreview();
+  renderAgentsList();
+  showToast(`Персонаж «${clean}» создан`);
+}
+
+async function deleteEditingAgent() {
+  const agents = config?.agents || [];
+  if (agents.length <= 1) { showToast("Нельзя удалить последнего персонажа", true); return; }
+  const victim = agentById(editingAgentId);
+  if (!victim) return;
+  if (!confirm(`Удалить персонажа «${victim.name}»? Его чаты останутся в истории, но сам профиль будет удалён.`)) return;
+  if (isRunning(victim.id)) { try { await invoke("stop_agent", { agentId: victim.id }); } catch {} }
+  config.agents = agents.filter((a) => a.id !== victim.id);
+  editingAgentId = config.agents[0].id;
+  await saveConfig(true);
+  applyConfigToUi(config);
+  await loadAllImages();
+  renderSizePreview();
+  await renderBackgroundPreview();
+  await refreshRunning();
+  showToast(`Персонаж «${victim.name}» удалён`);
+}
+
+function renderAgentsList() {
+  const hostEl = UI.agentsList;
+  if (!hostEl) return;
+  const agents = config?.agents || [];
+  hostEl.innerHTML = "";
+  for (const a of agents) {
+    const row = document.createElement("div");
+    row.className = "agent-row";
+    const dot = document.createElement("span");
+    dot.className = "status-dot" + (isRunning(a.id) ? " on" : "");
+    const mainEl = document.createElement("div");
+    mainEl.className = "agent-row-main";
+    const nm = document.createElement("div"); nm.className = "agent-row-name"; nm.textContent = a.name || a.id;
+    const sub = document.createElement("small");
+    sub.textContent = `${isRunning(a.id) ? "запущен" : "остановлен"} · эмоций: ${(a.emotions || []).length} · создан ${formatDateTime(a.created_at)}`;
+    mainEl.append(nm, sub);
+    const acts = document.createElement("div");
+    acts.className = "agent-row-actions";
+    const editBtn = mkBtn("Редактировать", "mini ghost", () => { editingAgentId = a.id; applyConfigToUi(config); loadAllImages().then(renderSizePreview); renderBackgroundPreview(); switchTab("editor"); });
+    const launchBtn = mkBtn(isRunning(a.id) ? "Перезапустить" : "Запустить", "mini primary", async () => { await launchAgent(a.id, "continue"); });
+    const stopBtn = mkBtn("Остановить", "mini danger-icon", async () => {
+      try { await invoke("stop_agent", { agentId: a.id }); } catch (e) { showToast(String(e), true); }
+      await refreshRunning();
+    });
+    stopBtn.disabled = !isRunning(a.id);
+    const chatBtn = mkBtn("Чат", "mini", async () => { try { await invoke("show_chat", { instanceId: a.id }); } catch {} });
+    acts.append(editBtn, launchBtn, stopBtn, chatBtn);
+    row.append(dot, mainEl, acts);
+    hostEl.appendChild(row);
+  }
+  if (UI.agentsCount) UI.agentsCount.textContent = `${agents.length} персоны`;
+}
+
+function renderRunningList() {
+  const el = UI.runningList;
+  if (!el) return;
+  el.innerHTML = "";
+  if (!runningInstances.length) { el.innerHTML = `<span class="muted">Никто не запущен</span>`; return; }
+  for (const id of runningInstances) {
+    const a = agentById(id);
+    const row = document.createElement("div");
+    row.className = "running-row";
+    const mainEl = document.createElement("div"); mainEl.className = "agent-row-main";
+    const nm = document.createElement("div"); nm.className = "agent-row-name"; nm.textContent = a?.name || id;
+    const sub = document.createElement("small"); sub.textContent = `instance: ${id}`;
+    mainEl.append(nm, sub);
+    const stopBtn = mkBtn("Остановить", "mini danger-icon", async () => { try { await invoke("stop_agent", { agentId: id }); } catch {} await refreshRunning(); });
+    const chatBtn = mkBtn("Открыть чат", "mini", async () => { try { await invoke("show_chat", { instanceId: id }); } catch {} });
+    row.append(mainEl, chatBtn, stopBtn);
+    el.appendChild(row);
+  }
+}
+
+function mkBtn(label, cls, onClick) {
+  const b = document.createElement("button");
+  b.type = "button"; b.className = `btn ${cls}`; b.textContent = label;
+  b.addEventListener("click", onClick);
+  return b;
+}
+
+async function launchAgent(agentId, mode) {
+  await saveConfig(true);
+  const id = agentId || UI.launchAgentSelect?.value || editingAgentId;
+  try {
+    if (mode === "fresh") {
+      await invoke("create_chat", { agentId: id });
+    }
+    await invoke("launch_agent", { agentId: id });
+    await refreshRunning();
+    showToast(`Персонаж «${agentById(id)?.name || id}» запущен`);
+  } catch (e) { showToast(`Не удалось запустить: ${e}`, true); }
+}
+
+async function loadDialogs() {
+  try { allChatsCache = await invoke("list_chats"); } catch { allChatsCache = []; }
+  renderDialogs();
+}
+
+function renderDialogs() {
+  const filter = UI.dialogsAgentFilter?.value || "all";
+  const list = (allChatsCache || []).filter((c) => filter === "all" || (c.agentId || "main") === filter);
+  const totalMessages = list.reduce((n, c) => n + (Array.isArray(c.messages) ? c.messages.length : 0), 0);
+  const totalIn = list.reduce((n, c) => n + (Number(c.inputTokens) || 0), 0);
+  const totalOut = list.reduce((n, c) => n + (Number(c.outputTokens) || 0), 0);
+  const totalCost = list.reduce((n, c) => n + (Number(c.cost) || 0), 0);
+  if (UI.dlgTotalChats) UI.dlgTotalChats.textContent = String(list.length);
+  if (UI.dlgTotalMessages) UI.dlgTotalMessages.textContent = String(totalMessages);
+  if (UI.dlgTotalTokens) UI.dlgTotalTokens.textContent = `${formatTokens(totalIn)} / ${formatTokens(totalOut)}`;
+  if (UI.dlgTotalCost) UI.dlgTotalCost.textContent = formatCost(totalCost);
+
+  const hostEl = UI.dialogsList;
+  if (!hostEl) return;
+  hostEl.innerHTML = "";
+  if (!list.length) { hostEl.innerHTML = `<div class="muted">Диалогов пока нет.</div>`; return; }
+  for (const chat of list) {
+    const agent = agentById(chat.agentId || "main");
+    const row = document.createElement("div");
+    row.className = "dialog-row";
+    const mainEl = document.createElement("div"); mainEl.className = "dialog-row-main";
+    const t = document.createElement("div"); t.className = "dialog-row-title"; t.textContent = chat.title || "Новый диалог";
+    const sub = document.createElement("small");
+    const cnt = Array.isArray(chat.messages) ? chat.messages.length : 0;
+    sub.textContent = `${agent?.name || chat.agentId || "main"} · ${cnt} сообщ. · ${formatTokens(chat.inputTokens || 0)} / ${formatTokens(chat.outputTokens || 0)} · ${formatCost(chat.cost || 0)} · ${formatDateTime(chat.updated_at)}`;
+    mainEl.append(t, sub);
+    const acts = document.createElement("div"); acts.className = "dialog-row-actions";
+    const openBtn = mkBtn("Открыть", "mini ghost", async () => {
+      // Открываем чат именно этого персонажа; чат сам подхватит last_chat из конфига после save_chat в нём — здесь просто показываем окно.
+      config.agents = (config.agents || []).map((a) => a.id === (chat.agentId || "main") ? { ...a, last_chat_id: chat.id } : a);
+      await invoke("save_config", { config }).catch(() => {});
+      await invoke("launch_agent", { agentId: chat.agentId || "main" }).catch(() => {});
+      await invoke("show_chat", { instanceId: chat.agentId || "main" }).catch(() => {});
+      await refreshRunning();
+    });
+    const delBtn = mkBtn("Удалить", "mini danger-icon", async () => {
+      if (!confirm(`Удалить диалог «${chat.title || "Новый диалог"}»?`)) return;
+      try { await invoke("delete_chat", { chatId: chat.id }); } catch {}
+      await loadDialogs();
+    });
+    acts.append(openBtn, delBtn);
+    row.append(mainEl, acts);
+    hostEl.appendChild(row);
+  }
+}
+
+function collectAppearance() {
+  const cur = normalizeAppearance(config?.appearance);
+  const val = (el, fb) => (el?.value ? String(el.value).toUpperCase() : fb);
+  return normalizeAppearance({
+    ...cur,
+    preset: UI.appearancePreset?.value || cur.preset,
+    accent: val(UI.appearanceAccent, cur.accent),
+    bg: val(UI.appearanceBg, cur.bg),
+    panel: val(UI.appearancePanel, cur.panel),
+    text: val(UI.appearanceText, cur.text),
+    chat_bg: val(UI.appearanceChatBg, cur.chat_bg),
+    chat_user: val(UI.appearanceChatUser, cur.chat_user),
+    chat_assistant: val(UI.appearanceChatAssistant, cur.chat_assistant),
+    chat_pos: UI.appearanceChatPos?.value || cur.chat_pos,
+    thought_pos: UI.appearanceThoughtPos?.value || cur.thought_pos,
+    chat_width: clamp(Number(UI.appearanceChatWidth?.value) || cur.chat_width, 320, 640),
+    chat_height: clamp(Number(UI.appearanceChatHeight?.value) || cur.chat_height, 380, 760),
+    font_size: clamp(Number(UI.appearanceFontSize?.value) || cur.font_size, 12, 18),
+    radius: clamp(Number(UI.appearanceRadius?.value) || cur.radius, 4, 28),
+  });
+}
+
+function renderAppearanceUi(a) {
+  const setColor = (input, hexEl, value) => { if (input) input.value = value.toLowerCase(); if (hexEl) hexEl.textContent = value.toUpperCase(); };
+  if (UI.appearancePreset) UI.appearancePreset.value = a.preset;
+  setColor(UI.appearanceAccent, UI.appearanceAccentHex, a.accent);
+  setColor(UI.appearanceBg, UI.appearanceBgHex, a.bg);
+  setColor(UI.appearancePanel, UI.appearancePanelHex, a.panel);
+  setColor(UI.appearanceText, UI.appearanceTextHex, a.text);
+  setColor(UI.appearanceChatBg, UI.appearanceChatBgHex, a.chat_bg);
+  setColor(UI.appearanceChatUser, UI.appearanceChatUserHex, a.chat_user);
+  setColor(UI.appearanceChatAssistant, UI.appearanceChatAssistantHex, a.chat_assistant);
+  if (UI.appearanceChatPos) UI.appearanceChatPos.value = a.chat_pos;
+  if (UI.appearanceThoughtPos) UI.appearanceThoughtPos.value = a.thought_pos;
+  if (UI.appearanceChatWidth) { UI.appearanceChatWidth.value = a.chat_width; if (UI.appearanceChatWidthValue) UI.appearanceChatWidthValue.textContent = a.chat_width; }
+  if (UI.appearanceChatHeight) { UI.appearanceChatHeight.value = a.chat_height; if (UI.appearanceChatHeightValue) UI.appearanceChatHeightValue.textContent = a.chat_height; }
+  if (UI.appearanceFontSize) { UI.appearanceFontSize.value = a.font_size; if (UI.appearanceFontSizeValue) UI.appearanceFontSizeValue.textContent = a.font_size; }
+  if (UI.appearanceRadius) { UI.appearanceRadius.value = a.radius; if (UI.appearanceRadiusValue) UI.appearanceRadiusValue.textContent = a.radius; }
+  applyAppearance(a);
+}
+
+function onAppearanceInput() {
+  const next = collectAppearance();
+  renderAppearanceUi(next);
+  autoSave();
+}
+
+function bindEvents() {
+  UI.saveBtn.addEventListener("click", () => saveConfig(false));
+
+  UI.addAgentBtn?.addEventListener("click", () => createAgent(UI.newAgentName?.value));
+  UI.newAgentName?.addEventListener("keydown", (e) => { if (e.key === "Enter") createAgent(UI.newAgentName.value); });
+
+  UI.launchAgentBtn?.addEventListener("click", () => launchAgent(UI.launchAgentSelect?.value, UI.launchChatMode?.value || "continue"));
+  UI.launchAllBtn?.addEventListener("click", async () => {
+    await saveConfig(true);
+    for (const a of config?.agents || []) {
+      try { await invoke("launch_agent", { agentId: a.id }); } catch {}
+    }
+    await refreshRunning();
+    showToast("Запущены все персонажи");
+  });
+  UI.refreshDialogsBtn?.addEventListener("click", () => loadDialogs());
+  UI.dialogsAgentFilter?.addEventListener("change", renderDialogs);
+
+  UI.editorAgentSelect?.addEventListener("change", async () => {
+    editingAgentId = UI.editorAgentSelect.value;
+    applyConfigToUi(config);
+    await loadAllImages();
+    renderSizePreview();
+    await renderBackgroundPreview();
+  });
+  UI.renameAgentBtn?.addEventListener("click", async () => {
+    const name = (UI.editorAgentName?.value || "").replace(/\s+/g, " ").trim().slice(0, 48);
+    const agent = agentById(editingAgentId);
+    if (!agent || !name) return;
+    agent.name = name;
+    await saveConfig(true);
+    renderAgentSelects();
+    renderAgentsList();
+    showToast(`Персонаж переименован в «${name}»`);
+  });
+  UI.deleteAgentBtn?.addEventListener("click", deleteEditingAgent);
+
+  UI.appearancePreset?.addEventListener("change", () => {
+    const preset = APPEARANCE_PRESETS[UI.appearancePreset.value];
+    if (preset) {
+      if (config) {
+        config.appearance = normalizeAppearance({ ...preset, preset: UI.appearancePreset.value, chat_pos: config.appearance?.chat_pos, thought_pos: config.appearance?.thought_pos, chat_width: config.appearance?.chat_width, chat_height: config.appearance?.chat_height, font_size: config.appearance?.font_size, radius: config.appearance?.radius });
+        renderAppearanceUi(config.appearance);
+      }
+    }
+    autoSave();
+  });
+  for (const el of [UI.appearanceAccent, UI.appearanceBg, UI.appearancePanel, UI.appearanceText, UI.appearanceChatBg, UI.appearanceChatUser, UI.appearanceChatAssistant]) {
+    el?.addEventListener("input", onAppearanceInput);
+  }
+  for (const el of [UI.appearanceChatPos, UI.appearanceThoughtPos]) el?.addEventListener("change", onAppearanceInput);
+  for (const [el, valEl] of [[UI.appearanceChatWidth, UI.appearanceChatWidthValue], [UI.appearanceChatHeight, UI.appearanceChatHeightValue], [UI.appearanceFontSize, UI.appearanceFontSizeValue], [UI.appearanceRadius, UI.appearanceRadiusValue]]) {
+    el?.addEventListener("input", () => { if (valEl) valEl.textContent = el.value; onAppearanceInput(); });
+  }
 
   UI.saveBtn.addEventListener("click", () => saveConfig(false));
 
@@ -1019,7 +1436,8 @@ function bindEvents() {
     try {
       const session = await invoke("reset_session_usage");
       updateSession(session);
-      emitTo("chat", "usage-updated", session).catch(() => {});
+      emitTo("chat-main", "usage-updated", session).catch(() => {});
+      for (const id of runningInstances) emitTo(`chat-${id}`, "usage-updated", session).catch(() => {});
       showToast("Статистика сессии сброшена");
     } catch (error) {
       showToast(`Ошибка сброса статистики: ${error}`, true);

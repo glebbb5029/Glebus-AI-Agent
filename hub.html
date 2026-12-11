@@ -8,36 +8,45 @@
     <link rel="stylesheet" href="/src/styles/hub.css" />
   </head>
   <body>
-    <div class="app">
-      <header class="topbar">
-        <div class="brand">
+    <div class="app hub-shell">
+      <nav class="rail" aria-label="Разделы">
+        <div class="rail-brand">
           <div class="brand-avatar" id="brandAvatar"></div>
         </div>
-        <div class="topbar-actions">
-          <button class="btn ghost" id="saveBtn">Сохранить</button>
-          <button class="btn primary" id="startPetBtn">Запустить персонажа</button>
-          <button class="btn danger-icon" id="exitBtn" title="Выход">Выход</button>
-        </div>
-      </header>
+        <button class="rail-btn active" data-tab="agents" type="button"><span class="rail-icon">👥</span><span>Персонажи</span></button>
+        <button class="rail-btn" data-tab="launch" type="button"><span class="rail-icon">▶</span><span>Запуск</span></button>
+        <button class="rail-btn" data-tab="dialogs" type="button"><span class="rail-icon">💬</span><span>Диалоги</span></button>
+        <button class="rail-btn" data-tab="editor" type="button"><span class="rail-icon">✎</span><span>Редактор</span></button>
+        <button class="rail-btn" data-tab="appearance" type="button"><span class="rail-icon">🎨</span><span>Персонализация</span></button>
+        <div class="rail-spacer"></div>
+        <button class="rail-btn danger" id="exitBtn" type="button" title="Выход"><span class="rail-icon">⏻</span><span>Выход</span></button>
+      </nav>
 
-      <main class="layout">
-        <aside class="sidebar">
-          <section class="card preview-card">
+      <div class="hub-main">
+        <header class="topbar">
+          <div class="topbar-title">
+            <h2 id="tabTitle">Персонажи</h2>
+            <small id="tabSubtitle" class="muted">Управление персонажами и их процессами</small>
+          </div>
+          <div class="topbar-actions">
+            <button class="btn ghost" id="saveBtn">Сохранить</button>
+          </div>
+        </header>
+
+        <!-- Вкладка: Персонажи -->
+        <section class="tab-panel active" data-panel="agents">
+          <section class="card">
             <div class="card-head">
-              <h2>Живой предпросмотр</h2>
-              <span class="muted" id="sizeValue">160 px</span>
+              <h2>Персонажи</h2>
+              <span class="pill" id="agentsCount">0</span>
             </div>
-            <div class="preview-stage" id="previewStage">
-              <div class="checker"></div>
-              <div class="size-preview" id="sizePreviewHost"></div>
+            <p class="hint">Каждый персонаж — отдельный процесс на экране со своим чатом и историей. Зелёная точка — сейчас запущен.</p>
+            <div class="emotion-add" style="margin-top:12px">
+              <input id="newAgentName" type="text" maxlength="48" placeholder="Имя нового персонажа, например «Нейро»" spellcheck="false" />
+              <button class="btn mini" id="addAgentBtn" type="button">Создать персонажа</button>
             </div>
-            <div class="range-row">
-              <label for="sizeSlider">Размер персонажа</label>
-              <input id="sizeSlider" type="range" min="80" max="350" step="1" value="160" />
-              <div class="range-scale"><span>80</span><span>350</span></div>
-            </div>
+            <div class="agents-list" id="agentsList"></div>
           </section>
-
           <section class="card session-card">
             <div class="card-head">
               <h2>Сессия</h2>
@@ -49,142 +58,293 @@
               <div class="stat wide"><span>Стоимость</span><strong id="sessionCost">$0.0000</strong></div>
             </div>
           </section>
-        </aside>
+        </section>
 
-        <section class="content">
-          <section class="card" id="apiCard">
-            <div class="card-head">
-              <h2>Подключение к API</h2>
-            </div>
-            <div class="grid two">
-              <label class="field">
-                <span>Base URL</span>
-                <input id="baseUrl" type="text" placeholder="https://api.openai.com/v1" spellcheck="false" />
+        <!-- Вкладка: Запуск -->
+        <section class="tab-panel" data-panel="launch">
+          <section class="card">
+            <div class="card-head"><h2>Запустить персонажа</h2></div>
+            <p class="hint">Новый инстанс стартует с последним диалогом этого персонажа — контекст подхватывается автоматически, если выбрать «С историей».</p>
+            <div class="launch-row">
+              <label class="field grow">
+                <span>Персонаж</span>
+                <select id="launchAgentSelect"></select>
               </label>
               <label class="field">
-                <span>API Key</span>
-                <div class="input-with-btn">
-                  <input id="apiKey" type="password" placeholder="sk-... или env:OPENAI_API_KEY" spellcheck="false" />
-                  <button class="btn mini ghost" id="toggleKey" type="button">Показать</button>
-                </div>
-                <small id="keyHint">Секретный ключ не сохраняется в config.json. Для постоянного хранения укажите <code>env:ИМЯ</code>.</small>
-              </label>
-              <label class="field">
-                <span>Модель</span>
-                <div class="input-with-btn">
-                  <select id="modelSelect"></select>
-                  <button class="btn mini ghost" id="removeModelBtn" type="button">Удалить</button>
-                </div>
-              </label>
-              <label class="field">
-                <span>Добавить модель</span>
-                <div class="input-with-btn">
-                  <input id="newModel" type="text" placeholder="например, deepseek-chat" spellcheck="false" />
-                  <button class="btn mini" id="addModelBtn" type="button">Добавить</button>
-                </div>
-              </label>
-              <label class="field">
-                <span>Лимит истории (сообщений)</span>
-                <input id="contextLimit" type="number" min="2" max="64" step="1" value="16" />
-              </label>
-              <div class="field">
-                <span>Цена за 1M токенов ($)</span>
-                <div class="inline-two">
-                  <label class="subfield"><small>Вход</small><input id="inPrice" type="number" min="0" step="0.01" value="0.15" /></label>
-                  <label class="subfield"><small>Выход</small><input id="outPrice" type="number" min="0" step="0.01" value="0.60" /></label>
-                </div>
-              </div>
-            </div>
-          </section>
-
-          <section class="card" id="characterCard">
-            <div class="card-head">
-              <h2>Персонаж и изображения</h2>
-            </div>
-            <div class="emotion-grid" id="emotionGrid"></div>
-            <div class="emotion-add">
-              <input id="newEmotionName" type="text" maxlength="32" placeholder="Название новой эмоции, например «Грустный»" spellcheck="false" />
-              <button class="btn mini" id="addEmotionBtn" type="button">Добавить эмоцию</button>
-            </div>
-
-            <div class="bg-editor">
-              <div class="bg-preview-wrap">
-                <div class="card-head small">
-                  <h3>Обработка фона</h3>
-                  <button class="btn mini ghost" id="applyBgBtn">Применить к картинке</button>
-                </div>
-                <div class="bg-preview" id="bgPreviewHost">
-                  <div class="checker"></div>
-                  <canvas id="bgCanvas" width="260" height="260"></canvas>
-                  <img id="bgImage" alt="" hidden />
-                  <div class="bg-mascot" id="bgMascot"></div>
-                </div>
-                <p class="hint" id="bgPreviewHint">Выберите картинку эмоции, чтобы настроить удаление фона.</p>
-              </div>
-
-              <div class="bg-controls">
-                <label class="field">
-                  <span>Режим фона</span>
-                  <select id="bgMode">
-                    <option value="auto">Авто (не трогать прозрачные PNG, Flood Fill для непрозрачных)</option>
-                    <option value="none">Не удалять фон</option>
-                    <option value="manual">Пипетка + область от краёв</option>
-                  </select>
-                </label>
-                <div class="field">
-                  <span>Цвет фона / пипетка</span>
-                  <div class="color-row">
-                    <input id="bgColor" type="color" value="#ffffff" />
-                    <code id="bgColorHex">#FFFFFF</code>
-                    <button class="btn mini ghost" id="pipetteBtn" type="button">Пипетка: выкл</button>
-                  </div>
-                </div>
-                <label class="field">
-                  <span>Допуск цвета: <b id="bgToleranceValue">24</b></span>
-                  <input id="bgTolerance" type="range" min="5" max="100" step="1" value="24" />
-                </label>
-                <label class="field">
-                  <span>Область от краёв: <b id="bgBandValue">30</b>%</span>
-                  <input id="bgBand" type="range" min="0" max="100" step="1" value="30" />
-                </label>
-              </div>
-            </div>
-          </section>
-
-          <section class="card" id="personaCard">
-            <div class="card-head">
-              <h2>Характер</h2>
-              <label class="switch">
-                <input id="grumpyMode" type="checkbox" />
-                <span>Режим вредины</span>
+                <span>Режим чата</span>
+                <select id="launchChatMode">
+                  <option value="continue">С историей (продолжить последний диалог)</option>
+                  <option value="fresh">Новый диалог</option>
+                </select>
               </label>
             </div>
-            <label class="field">
-              <span>Системный промпт</span>
-              <textarea id="systemPrompt" rows="5" spellcheck="false"></textarea>
-            </label>
-          </section>
-
-          <section class="card" id="privacyCard">
-            <div class="card-head">
-              <h2>Приватность</h2>
-              <span class="pill" id="privacyState">выключено</span>
+            <div class="launch-actions">
+              <button class="btn primary" id="launchAgentBtn">▶ Запустить</button>
+              <button class="btn" id="launchAllBtn">Запустить всех</button>
             </div>
-            <label class="check-row">
-              <input id="clipboardToggle" type="checkbox" />
-              <span>
-                <b>Мониторинг буфера обмена</b><br />
-                Показывать лампочку над персонажем при копировании текста. Выключено по умолчанию.
-              </span>
-            </label>
-            <ul class="privacy-list">
-              <li>Строки без пробелов длиннее 20 символов (пароли, токены, ключи) игнорируются локально.</li>
-              <li>Текст никогда не отправляется в API без вашего клика по «Объяснить» или «Перевести».</li>
-              <li>Все настройки и картинки хранятся только в локальной папке данных приложения.</li>
-            </ul>
+            <div class="running-box">
+              <h3>Сейчас запущены</h3>
+              <div id="runningList" class="running-list"><span class="muted">Никто не запущен</span></div>
+            </div>
           </section>
         </section>
-      </main>
+
+        <!-- Вкладка: Диалоги -->
+        <section class="tab-panel" data-panel="dialogs">
+          <section class="card">
+            <div class="card-head">
+              <h2>Диалоги и статистика</h2>
+              <div class="head-actions">
+                <select id="dialogsAgentFilter" title="Фильтр по персонажу"></select>
+                <button class="btn mini ghost" id="refreshDialogsBtn">Обновить</button>
+              </div>
+            </div>
+            <div class="stat-grid dialogs-stats">
+              <div class="stat"><span>Диалогов</span><strong id="dlgTotalChats">0</strong></div>
+              <div class="stat"><span>Сообщений</span><strong id="dlgTotalMessages">0</strong></div>
+              <div class="stat"><span>Токены (вход / выход)</span><strong id="dlgTotalTokens">0 / 0</strong></div>
+              <div class="stat"><span>Стоимость диалогов</span><strong id="dlgTotalCost">$0.0000</strong></div>
+            </div>
+            <div class="dialogs-list" id="dialogsList"></div>
+          </section>
+        </section>
+
+        <!-- Вкладка: Редактор персонажа -->
+        <section class="tab-panel" data-panel="editor">
+          <div class="editor-layout">
+            <aside class="editor-side">
+              <section class="card preview-card">
+                <div class="card-head">
+                  <h2>Живой предпросмотр</h2>
+                  <span class="muted" id="sizeValue">160 px</span>
+                </div>
+                <div class="preview-stage" id="previewStage">
+                  <div class="checker"></div>
+                  <div class="size-preview" id="sizePreviewHost"></div>
+                </div>
+                <div class="range-row">
+                  <label for="sizeSlider">Размер персонажа</label>
+                  <input id="sizeSlider" type="range" min="80" max="350" step="1" value="160" />
+                  <div class="range-scale"><span>80</span><span>350</span></div>
+                </div>
+              </section>
+              <section class="card">
+                <div class="card-head"><h2>Редактируемый персонаж</h2></div>
+                <label class="field">
+                  <span>Персонаж</span>
+                  <select id="editorAgentSelect"></select>
+                </label>
+                <label class="field" style="margin-top:10px">
+                  <span>Имя персонажа</span>
+                  <input id="editorAgentName" type="text" maxlength="48" spellcheck="false" />
+                </label>
+                <div class="editor-name-actions">
+                  <button class="btn mini" id="renameAgentBtn" type="button">Переименовать</button>
+                  <button class="btn mini danger-icon" id="deleteAgentBtn" type="button">Удалить персонажа</button>
+                </div>
+                <p class="hint">Это имя показывается вместо «Glebus» в чате персонажа, в трее и в списке запущенных.</p>
+              </section>
+            </aside>
+
+            <section class="content">
+              <section class="card" id="apiCard">
+                <div class="card-head"><h2>Подключение к API</h2></div>
+                <div class="grid two">
+                  <label class="field">
+                    <span>Base URL</span>
+                    <input id="baseUrl" type="text" placeholder="https://api.openai.com/v1" spellcheck="false" />
+                  </label>
+                  <label class="field">
+                    <span>API Key</span>
+                    <div class="input-with-btn">
+                      <input id="apiKey" type="password" placeholder="sk-... или env:OPENAI_API_KEY" spellcheck="false" />
+                      <button class="btn mini ghost" id="toggleKey" type="button">Показать</button>
+                    </div>
+                    <small id="keyHint">Секретный ключ не сохраняется в config.json. Для постоянного хранения укажите <code>env:ИМЯ</code>.</small>
+                  </label>
+                  <label class="field">
+                    <span>Модель</span>
+                    <div class="input-with-btn">
+                      <select id="modelSelect"></select>
+                      <button class="btn mini ghost" id="removeModelBtn" type="button">Удалить</button>
+                    </div>
+                  </label>
+                  <label class="field">
+                    <span>Добавить модель</span>
+                    <div class="input-with-btn">
+                      <input id="newModel" type="text" placeholder="например, deepseek-chat" spellcheck="false" />
+                      <button class="btn mini" id="addModelBtn" type="button">Добавить</button>
+                    </div>
+                  </label>
+                  <label class="field">
+                    <span>Лимит истории (сообщений)</span>
+                    <input id="contextLimit" type="number" min="2" max="64" step="1" value="16" />
+                  </label>
+                  <div class="field">
+                    <span>Цена за 1M токенов ($)</span>
+                    <div class="inline-two">
+                      <label class="subfield"><small>Вход</small><input id="inPrice" type="number" min="0" step="0.01" value="0.15" /></label>
+                      <label class="subfield"><small>Выход</small><input id="outPrice" type="number" min="0" step="0.01" value="0.60" /></label>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              <section class="card" id="characterCard">
+                <div class="card-head"><h2>Персонаж и изображения</h2></div>
+                <div class="emotion-grid" id="emotionGrid"></div>
+                <div class="emotion-add">
+                  <input id="newEmotionName" type="text" maxlength="32" placeholder="Название новой эмоции, например «Грустный»" spellcheck="false" />
+                  <button class="btn mini" id="addEmotionBtn" type="button">Добавить эмоцию</button>
+                </div>
+
+                <div class="bg-editor">
+                  <div class="bg-preview-wrap">
+                    <div class="card-head small">
+                      <h3>Обработка фона</h3>
+                      <button class="btn mini ghost" id="applyBgBtn">Применить к картинке</button>
+                    </div>
+                    <div class="bg-preview" id="bgPreviewHost">
+                      <div class="checker"></div>
+                      <canvas id="bgCanvas" width="260" height="260"></canvas>
+                      <img id="bgImage" alt="" hidden />
+                      <div class="bg-mascot" id="bgMascot"></div>
+                    </div>
+                    <p class="hint" id="bgPreviewHint">Выберите картинку эмоции, чтобы настроить удаление фона.</p>
+                  </div>
+
+                  <div class="bg-controls">
+                    <label class="field">
+                      <span>Режим фона</span>
+                      <select id="bgMode">
+                        <option value="auto">Авто (не трогать прозрачные PNG, Flood Fill для непрозрачных)</option>
+                        <option value="none">Не удалять фон</option>
+                        <option value="manual">Пипетка + область от краёв</option>
+                      </select>
+                    </label>
+                    <div class="field">
+                      <span>Цвет фона / пипетка</span>
+                      <div class="color-row">
+                        <input id="bgColor" type="color" value="#ffffff" />
+                        <code id="bgColorHex">#FFFFFF</code>
+                        <button class="btn mini ghost" id="pipetteBtn" type="button">Пипетка: выкл</button>
+                      </div>
+                    </div>
+                    <label class="field">
+                      <span>Допуск цвета: <b id="bgToleranceValue">24</b></span>
+                      <input id="bgTolerance" type="range" min="5" max="100" step="1" value="24" />
+                    </label>
+                    <label class="field">
+                      <span>Область от краёв: <b id="bgBandValue">30</b>%</span>
+                      <input id="bgBand" type="range" min="0" max="100" step="1" value="30" />
+                    </label>
+                  </div>
+                </div>
+              </section>
+
+              <section class="card" id="personaCard">
+                <div class="card-head">
+                  <h2>Характер</h2>
+                  <label class="switch">
+                    <input id="grumpyMode" type="checkbox" />
+                    <span>Режим вредины</span>
+                  </label>
+                </div>
+                <label class="field">
+                  <span>Системный промпт</span>
+                  <textarea id="systemPrompt" rows="5" spellcheck="false"></textarea>
+                </label>
+              </section>
+
+              <section class="card" id="privacyCard">
+                <div class="card-head">
+                  <h2>Приватность</h2>
+                  <span class="pill" id="privacyState">выключено</span>
+                </div>
+                <label class="check-row">
+                  <input id="clipboardToggle" type="checkbox" />
+                  <span>
+                    <b>Мониторинг буфера обмена</b><br />
+                    Показывать лампочку над персонажем при копировании текста. Выключено по умолчанию.
+                  </span>
+                </label>
+                <ul class="privacy-list">
+                  <li>Строки без пробелов длиннее 20 символов (пароли, токены, ключи) игнорируются локально.</li>
+                  <li>Текст никогда не отправляется в API без вашего клика по «Объяснить» или «Перевести».</li>
+                  <li>Все настройки и картинки хранятся только в локальной папке данных приложения.</li>
+                </ul>
+              </section>
+            </section>
+          </div>
+        </section>
+
+        <!-- Вкладка: Персонализация -->
+        <section class="tab-panel" data-panel="appearance">
+          <section class="card">
+            <div class="card-head"><h2>Тема хаба и чата</h2></div>
+            <div class="appearance-grid">
+              <label class="field">
+                <span>Пресет</span>
+                <select id="appearancePreset">
+                  <option value="matte">Матовый (логотип)</option>
+                  <option value="ocean">Океан</option>
+                  <option value="sunset">Закат</option>
+                  <option value="forest">Лес</option>
+                  <option value="graphite">Графит</option>
+                  <option value="custom">Своя (ручная)</option>
+                </select>
+              </label>
+              <div class="appearance-colors">
+                <label class="field"><span>Акцент</span><div class="color-row"><input type="color" id="appearanceAccent" /><code id="appearanceAccentHex"></code></div></label>
+                <label class="field"><span>Фон хаба</span><div class="color-row"><input type="color" id="appearanceBg" /><code id="appearanceBgHex"></code></div></label>
+                <label class="field"><span>Панели</span><div class="color-row"><input type="color" id="appearancePanel" /><code id="appearancePanelHex"></code></div></label>
+                <label class="field"><span>Текст</span><div class="color-row"><input type="color" id="appearanceText" /><code id="appearanceTextHex"></code></div></label>
+                <label class="field"><span>Фон чата</span><div class="color-row"><input type="color" id="appearanceChatBg" /><code id="appearanceChatBgHex"></code></div></label>
+                <label class="field"><span>Мои пузыри</span><div class="color-row"><input type="color" id="appearanceChatUser" /><code id="appearanceChatUserHex"></code></div></label>
+                <label class="field"><span>Пузыри персонажа</span><div class="color-row"><input type="color" id="appearanceChatAssistant" /><code id="appearanceChatAssistantHex"></code></div></label>
+              </div>
+            </div>
+          </section>
+
+          <section class="card">
+            <div class="card-head"><h2>Расположение и размеры</h2></div>
+            <div class="grid two">
+              <label class="field">
+                <span>Чат относительно персонажа</span>
+                <select id="appearanceChatPos">
+                  <option value="top">Сверху</option>
+                  <option value="bottom">Снизу</option>
+                  <option value="left">Слева</option>
+                  <option value="right">Справа</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Пузырь размышления (thinking)</span>
+                <select id="appearanceThoughtPos">
+                  <option value="top">Сверху</option>
+                  <option value="bottom">Снизу</option>
+                  <option value="left">Слева</option>
+                  <option value="right">Справа</option>
+                </select>
+                <small>Лампочка буфера и индикатор «думает» следуют этой стороне через событие эмоции overlay.</small>
+              </label>
+              <label class="field"><span>Ширина чата: <b id="appearanceChatWidthValue">404</b> px</span><input id="appearanceChatWidth" type="range" min="320" max="640" step="2" /></label>
+              <label class="field"><span>Высота чата: <b id="appearanceChatHeightValue">516</b> px</span><input id="appearanceChatHeight" type="range" min="380" max="760" step="2" /></label>
+              <label class="field"><span>Шрифт интерфейса: <b id="appearanceFontSizeValue">14</b> px</span><input id="appearanceFontSize" type="range" min="12" max="18" step="1" /></label>
+              <label class="field"><span>Скругление панелей: <b id="appearanceRadiusValue">16</b> px</span><input id="appearanceRadius" type="range" min="4" max="28" step="1" /></label>
+            </div>
+            <div class="appearance-preview">
+              <div class="mini-chat" id="appearancePreview">
+                <div class="mini-chat-head"><span class="dot"></span><strong>Glebus</strong><small>модель</small></div>
+                <div class="mini-bubble user">Привет! Как дела?</div>
+                <div class="mini-bubble assistant">Отлично! Чем помочь?</div>
+                <div class="mini-composer">Написать сообщение…</div>
+              </div>
+              <p class="hint">Предпросмотр обновляется сразу. Изменения применяются к окнам чатов при следующем открытии или через событие `config-changed`.</p>
+            </div>
+          </section>
+        </section>
+      </div>
     </div>
 
     <div class="modal hidden" id="privacyModal">
