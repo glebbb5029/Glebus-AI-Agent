@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Glebus — чат</title>
+    <link rel="stylesheet" href="/src/styles/base.css" />
+    <link rel="stylesheet" href="/src/styles/chat.css" />
+  </head>
+  <body class="chat-body">
+    <div class="chat-shell">
+      <header class="chat-head" data-tauri-drag-region>
+        <div class="chat-brand">
+          <span class="dot"></span>
+          <div>
+            <strong>Glebus</strong>
+            <small id="modelPill">модель</small>
+          </div>
+        </div>
+        <div class="chat-head-actions">
+          <span class="chat-stats" id="sessionMini">0 / 0 токенов</span>
+          <button class="icon-btn" id="newChatBtn" title="Новый диалог">＋</button>
+          <button class="icon-btn" id="hubBtn" title="Настройки">⚙</button>
+          <button class="icon-btn" id="closeChatBtn" title="Скрыть">✕</button>
+        </div>
+      </header>
+
+      <main class="messages" id="messages">
+        <div class="empty-state" id="emptyState">
+          <div class="empty-emoji">💬</div>
+          <p>Привет! Я Glebus. Спросите что-нибудь — персонаж отреагирует эмоцией.</p>
+        </div>
+      </main>
+
+      <div class="offer-card" id="offerCard" hidden>
+        <div class="offer-head">
+          <span>Текст из буфера обмена</span>
+          <button class="icon-btn mini" id="offerDismiss" title="Закрыть">✕</button>
+        </div>
+        <p class="offer-text" id="offerText"></p>
+        <div class="offer-actions">
+          <button class="btn mini primary" id="offerExplain">Объяснить</button>
+          <button class="btn mini" id="offerTranslate">Перевести</button>
+        </div>
+        <small>Текст не отправлен. Действие выполнится только после нажатия кнопки.</small>
+      </div>
+
+      <footer class="composer">
+        <textarea id="input" rows="1" placeholder="Написать сообщение… (Enter — отправить)" spellcheck="false"></textarea>
+        <button class="send-btn" id="sendBtn" title="Отправить">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 12 15-7-4 15-3.5-6L4 12Z" /></svg>
+        </button>
+      </footer>
+    </div>
+    <script type="module" src="/src/js/chat.js"></script>
+  </body>
+</html>

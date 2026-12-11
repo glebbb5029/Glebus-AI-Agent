@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Glebus AI-Agent — Хаб</title>
+    <link rel="stylesheet" href="/src/styles/base.css" />
+    <link rel="stylesheet" href="/src/styles/hub.css" />
+  </head>
+  <body>
+    <div class="app">
+      <header class="topbar">
+        <div class="brand">
+          <div class="brand-avatar" id="brandAvatar"></div>
+          <div>
+            <h1>Glebus AI-Agent</h1>
+            <p class="brand-sub">Tauri v2 · лёгкий настольный помощник</p>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <span class="badge" id="dataDirBadge" title="Папка локальных данных">app_data</span>
+          <button class="btn ghost" id="saveBtn">Сохранить</button>
+          <button class="btn primary" id="startPetBtn">Запустить персонажа</button>
+          <button class="btn danger-icon" id="exitBtn" title="Выход">Выход</button>
+        </div>
+      </header>
+
+      <main class="layout">
+        <aside class="sidebar">
+          <section class="card preview-card">
+            <div class="card-head">
+              <h2>Живой предпросмотр</h2>
+              <span class="muted" id="sizeValue">160 px</span>
+            </div>
+            <div class="preview-stage" id="previewStage">
+              <div class="checker"></div>
+              <div class="size-preview" id="sizePreviewHost"></div>
+            </div>
+            <div class="range-row">
+              <label for="sizeSlider">Размер персонажа</label>
+              <input id="sizeSlider" type="range" min="80" max="350" step="1" value="160" />
+              <div class="range-scale"><span>80</span><span>350</span></div>
+            </div>
+            <p class="hint">
+              Ползунок меняет размер в реальном времени. Прозрачные отступы вокруг
+              спрайта нужны, чтобы при наклоне не обрезались уши и волосы.
+            </p>
+          </section>
+
+          <section class="card session-card">
+            <div class="card-head">
+              <h2>Сессия</h2>
+              <button class="btn mini ghost" id="sessionReset">Сброс</button>
+            </div>
+            <div class="stat-grid">
+              <div class="stat"><span>Вход</span><strong id="sessionIn">0</strong></div>
+              <div class="stat"><span>Выход</span><strong id="sessionOut">0</strong></div>
+              <div class="stat wide"><span>Стоимость</span><strong id="sessionCost">$0.0000</strong></div>
+            </div>
+            <p class="hint">Токены и стоимость считаются за текущую сессию по ценам из настроек API.</p>
+          </section>
+
+          <section class="card tips-card">
+            <h2>Подсказки</h2>
+            <ul class="tips">
+              <li>Клик по персонажу открывает пузырь чата.</li>
+              <li>Потяните персонажа за макушку — он качается как маятник.</li>
+              <li>Резкий бросок вызывает эмоцию <b>ANGRY</b> на 2 секунды.</li>
+              <li>ПКМ по персонажу — открыть этот Хаб.</li>
+            </ul>
+          </section>
+        </aside>
+
+        <section class="content">
+          <section class="card" id="apiCard">
+            <div class="card-head">
+              <h2>Подключение к API</h2>
+              <span class="pill">OpenAI-совместимый</span>
+            </div>
+            <div class="grid two">
+              <label class="field">
+                <span>Base URL</span>
+                <input id="baseUrl" type="text" placeholder="https://openai.com" spellcheck="false" />
+                <small>По умолчанию автоматически приводится к <code>https://api.openai.com/v1</code>.</small>
+              </label>
+              <label class="field">
+                <span>API Key</span>
+                <div class="input-with-btn">
+                  <input id="apiKey" type="password" placeholder="sk-... или env:OPENAI_API_KEY" spellcheck="false" />
+                  <button class="btn mini ghost" id="toggleKey" type="button">Показать</button>
+                </div>
+                <small id="keyHint">Секретный ключ не сохраняется в config.json. Для постоянного хранения укажите <code>env:ИМЯ</code>.</small>
+              </label>
+              <label class="field">
+                <span>Модель</span>
+                <div class="input-with-btn">
+                  <select id="modelSelect"></select>
+                  <button class="btn mini ghost" id="removeModelBtn" type="button">Удалить</button>
+                </div>
+              </label>
+              <label class="field">
+                <span>Добавить модель</span>
+                <div class="input-with-btn">
+                  <input id="newModel" type="text" placeholder="например, deepseek-chat" spellcheck="false" />
+                  <button class="btn mini" id="addModelBtn" type="button">Добавить</button>
+                </div>
+              </label>
+              <label class="field">
+                <span>Лимит истории (сообщений)</span>
+                <input id="contextLimit" type="number" min="2" max="64" step="1" value="16" />
+              </label>
+              <div class="field">
+                <span>Цена за 1M токенов ($)</span>
+                <div class="inline-two">
+                  <label class="subfield"><small>Вход</small><input id="inPrice" type="number" min="0" step="0.01" value="0.15" /></label>
+                  <label class="subfield"><small>Выход</small><input id="outPrice" type="number" min="0" step="0.01" value="0.60" /></label>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section class="card" id="characterCard">
+            <div class="card-head">
+              <h2>Персонаж и изображения</h2>
+              <span class="pill">PNG · GIF · SVG</span>
+            </div>
+            <div class="emotion-grid" id="emotionGrid"></div>
+
+            <div class="bg-editor">
+              <div class="bg-preview-wrap">
+                <div class="card-head small">
+                  <h3>Обработка фона</h3>
+                  <button class="btn mini ghost" id="applyBgBtn">Применить к картинке</button>
+                </div>
+                <div class="bg-preview" id="bgPreviewHost">
+                  <div class="checker"></div>
+                  <canvas id="bgCanvas" width="260" height="260"></canvas>
+                  <img id="bgImage" alt="" hidden />
+                  <div class="bg-mascot" id="bgMascot"></div>
+                </div>
+                <p class="hint" id="bgPreviewHint">Выберите картинку эмоции, чтобы настроить удаление фона.</p>
+              </div>
+
+              <div class="bg-controls">
+                <label class="field">
+                  <span>Режим фона</span>
+                  <select id="bgMode">
+                    <option value="auto">Авто (не трогать прозрачные PNG, Flood Fill для непрозрачных)</option>
+                    <option value="none">Не удалять фон</option>
+                    <option value="manual">Пипетка + область от краёв</option>
+                  </select>
+                </label>
+                <div class="field">
+                  <span>Цвет фона / пипетка</span>
+                  <div class="color-row">
+                    <input id="bgColor" type="color" value="#ffffff" />
+                    <code id="bgColorHex">#FFFFFF</code>
+                    <button class="btn mini ghost" id="pipetteBtn" type="button">Пипетка: выкл</button>
+                  </div>
+                </div>
+                <label class="field">
+                  <span>Допуск цвета: <b id="bgToleranceValue">24</b></span>
+                  <input id="bgTolerance" type="range" min="5" max="100" step="1" value="24" />
+                </label>
+                <label class="field">
+                  <span>Область от краёв: <b id="bgBandValue">30</b>%</span>
+                  <input id="bgBand" type="range" min="0" max="100" step="1" value="30" />
+                  <small>Заливка разрешена только во внешней рамке. Центр персонажа защищён.</small>
+                </label>
+                <p class="hint">
+                  Flood Fill стартует от периметра и останавливается на контуре.
+                  Белые пряди, кружева и блики внутри персонажа не затрагиваются.
+                </p>
+              </div>
+            </div>
+          </section>
+
+          <section class="card" id="personaCard">
+            <div class="card-head">
+              <h2>Характер</h2>
+              <label class="switch">
+                <input id="grumpyMode" type="checkbox" />
+                <span>Режим вредины</span>
+              </label>
+            </div>
+            <label class="field">
+              <span>Системный промпт</span>
+              <textarea id="systemPrompt" rows="5" spellcheck="false"></textarea>
+              <small>В конец промпта автоматически добавляется строгая инструкция начинать ответ с тега [IDLE], [HAPPY], [ANGRY] или [THINKING].</small>
+            </label>
+          </section>
+
+          <section class="card" id="privacyCard">
+            <div class="card-head">
+              <h2>Приватность</h2>
+              <span class="pill" id="privacyState">выключено</span>
+            </div>
+            <label class="check-row">
+              <input id="clipboardToggle" type="checkbox" />
+              <span>
+                <b>Мониторинг буфера обмена</b><br />
+                Показывать лампочку над персонажем при копировании текста. Выключено по умолчанию.
+              </span>
+            </label>
+            <ul class="privacy-list">
+              <li>Строки без пробелов длиннее 20 символов (пароли, токены, ключи) игнорируются локально.</li>
+              <li>Текст никогда не отправляется в API без вашего клика по «Объяснить» или «Перевести».</li>
+              <li>Все настройки и картинки хранятся только в локальной папке данных приложения.</li>
+            </ul>
+          </section>
+        </section>
+      </main>
+    </div>
+
+    <div class="modal hidden" id="privacyModal">
+      <div class="modal-card">
+        <h3>Включить мониторинг буфера обмена?</h3>
+        <p>
+          Приложение будет локально проверять скопированный текст и показывать значок
+          лампочки над персонажем. Пароли, токены и строки без пробелов длиннее
+          20 символов игнорируются. Текст не отправляется в сеть, пока вы явно не
+          нажмёте «Объяснить» или «Перевести» в пузыре чата.
+        </p>
+        <div class="modal-actions">
+          <button class="btn ghost" id="privacyCancel">Отмена</button>
+          <button class="btn primary" id="privacyConfirm">Я понимаю, включить</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="toast" id="toast" hidden></div>
+
+    <script type="module" src="/src/js/hub.js"></script>
+  </body>
+</html>

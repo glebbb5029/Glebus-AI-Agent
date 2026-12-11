@@ -1,0 +1,373 @@
+.app {
+  max-width: 1440px;
+  margin: 0 auto;
+  padding: 18px 22px 40px;
+}
+
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 16px;
+  margin: 0 -6px 18px;
+  background: rgba(7, 12, 23, 0.82);
+  backdrop-filter: blur(14px);
+  border-bottom: 1px solid rgba(34, 48, 74, 0.7);
+  border-radius: 0 0 14px 14px;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.brand-avatar {
+  width: 46px;
+  height: 46px;
+  display: grid;
+  place-items: center;
+  border-radius: 14px;
+  background: radial-gradient(circle at 30% 20%, rgba(45, 212, 191, 0.28), rgba(14, 165, 233, 0.08));
+  border: 1px solid rgba(45, 212, 191, 0.3);
+  overflow: hidden;
+}
+
+.brand-avatar svg {
+  width: 42px;
+  height: 42px;
+}
+
+.brand-sub {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.layout {
+  display: grid;
+  grid-template-columns: 400px minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+
+.sidebar,
+.content {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  min-width: 0;
+}
+
+.preview-stage {
+  position: relative;
+  height: 394px;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid var(--border-soft);
+  display: grid;
+  place-items: center;
+  margin-bottom: 14px;
+}
+
+.size-preview {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  max-width: 100%;
+  max-height: 100%;
+}
+
+.size-preview img,
+.size-preview svg {
+  display: block;
+  filter: drop-shadow(0 16px 22px rgba(0, 0, 0, 0.4));
+  image-rendering: auto;
+  image-rendering: high-quality;
+}
+
+.range-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.range-row label {
+  font-size: 12px;
+  font-weight: 600;
+  color: #b9c7db;
+}
+
+.range-scale {
+  display: flex;
+  justify-content: space-between;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.session-card .stat-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.stat {
+  background: #0a1426;
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.stat.wide {
+  grid-column: span 2;
+}
+
+.stat span {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.stat strong {
+  font-size: 16px;
+  font-variant-numeric: tabular-nums;
+}
+
+.tips {
+  margin: 10px 0 0;
+  padding-left: 18px;
+  color: var(--muted);
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tips b {
+  color: #fca5a5;
+}
+
+.emotion-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 18px;
+}
+
+.emotion-card {
+  position: relative;
+  background: #0a1426;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 10px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, transform 0.12s ease, background 0.15s ease;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.emotion-card:hover {
+  border-color: #37507a;
+  transform: translateY(-1px);
+}
+
+.emotion-card.active {
+  border-color: rgba(45, 212, 191, 0.75);
+  box-shadow: 0 0 0 3px rgba(45, 212, 191, 0.12);
+  background: #0b1a26;
+}
+
+.emotion-thumb {
+  position: relative;
+  height: 96px;
+  border-radius: 10px;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  background-color: #0d1728;
+  background-image:
+    linear-gradient(45deg, #142034 25%, transparent 25%),
+    linear-gradient(-45deg, #142034 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #142034 75%),
+    linear-gradient(-45deg, transparent 75%, #142034 75%);
+  background-size: 14px 14px;
+  background-position: 0 0, 0 7px, 7px -7px, -7px 0;
+}
+
+.emotion-thumb img {
+  max-width: 92%;
+  max-height: 92%;
+  object-fit: contain;
+  image-rendering: auto;
+}
+
+.emotion-thumb svg {
+  width: 78px;
+  height: 78px;
+}
+
+.emotion-name {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.emotion-name small {
+  color: var(--muted);
+  font-weight: 500;
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+}
+
+.emotion-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.emotion-actions .btn {
+  flex: 1;
+  padding: 5px 6px;
+  font-size: 11px;
+}
+
+.bg-editor {
+  display: grid;
+  grid-template-columns: 280px minmax(0, 1fr);
+  gap: 18px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border-soft);
+}
+
+.bg-preview {
+  position: relative;
+  width: 260px;
+  height: 260px;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid var(--border-soft);
+  cursor: default;
+}
+
+.bg-preview.pipette {
+  cursor: crosshair;
+}
+
+.bg-preview canvas,
+.bg-preview img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 1;
+  object-fit: contain;
+}
+
+.bg-mascot {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  z-index: 1;
+}
+
+.bg-mascot svg {
+  width: 170px;
+  height: 170px;
+}
+
+.bg-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+  min-width: 0;
+}
+
+.color-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.color-row code {
+  min-width: 74px;
+  text-align: center;
+}
+
+.check-row {
+  display: flex;
+  gap: 11px;
+  align-items: flex-start;
+  background: #0a1426;
+  border: 1px solid var(--border-soft);
+  border-radius: 12px;
+  padding: 13px;
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.check-row input {
+  width: 17px;
+  height: 17px;
+  margin-top: 2px;
+  accent-color: var(--accent);
+  flex: 0 0 auto;
+}
+
+.check-row b {
+  color: var(--text);
+}
+
+.privacy-list {
+  margin: 12px 0 0;
+  padding-left: 18px;
+  color: var(--muted);
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+@media (max-width: 1080px) {
+  .layout {
+    grid-template-columns: 1fr;
+  }
+
+  .sidebar {
+    order: 2;
+  }
+
+  .emotion-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 720px) {
+  .grid.two,
+  .bg-editor {
+    grid-template-columns: 1fr;
+  }
+
+  .bg-preview {
+    width: 100%;
+    max-width: 280px;
+  }
+}

@@ -1,0 +1,374 @@
+html,
+body.chat-body {
+  background: transparent !important;
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  color-scheme: dark;
+}
+
+.chat-body {
+  padding: 10px;
+  font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+}
+
+.chat-shell {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  background: linear-gradient(180deg, rgba(17, 28, 48, 0.98), rgba(8, 14, 26, 0.99));
+  border: 1px solid rgba(45, 212, 191, 0.28);
+  border-radius: 18px;
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.03) inset;
+  overflow: hidden;
+}
+
+.chat-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-bottom: 1px solid rgba(34, 48, 74, 0.8);
+  cursor: grab;
+  background: rgba(15, 26, 44, 0.85);
+}
+
+.chat-brand {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.chat-brand .dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #2dd4bf;
+  box-shadow: 0 0 10px rgba(45, 212, 191, 0.8);
+  flex: 0 0 auto;
+}
+
+.chat-brand strong {
+  display: block;
+  font-size: 13px;
+  line-height: 1.2;
+}
+
+.chat-brand small {
+  display: block;
+  color: #93a4bd;
+  font-size: 10px;
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.chat-stats {
+  font-size: 10px;
+  color: #93a4bd;
+  margin-right: 3px;
+  white-space: nowrap;
+}
+
+.icon-btn {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #b9c7db;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+  display: grid;
+  place-items: center;
+  transition: background 0.15s ease, color 0.15s ease;
+  font-family: inherit;
+}
+
+.icon-btn:hover {
+  background: rgba(148, 163, 184, 0.14);
+  color: #fff;
+}
+
+.icon-btn.mini {
+  width: 22px;
+  height: 22px;
+  font-size: 11px;
+}
+
+.messages {
+  flex: 1;
+  overflow-y: auto;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  scroll-behavior: smooth;
+}
+
+.empty-state {
+  margin: auto;
+  text-align: center;
+  color: #93a4bd;
+  font-size: 12px;
+  max-width: 240px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.empty-emoji {
+  font-size: 26px;
+}
+
+.msg {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 92%;
+  animation: msg-in 0.18s ease;
+}
+
+@keyframes msg-in {
+  from {
+    opacity: 0;
+    transform: translateY(5px);
+  }
+}
+
+.msg.user {
+  align-self: flex-end;
+  align-items: flex-end;
+}
+
+.msg.assistant,
+.msg.error {
+  align-self: flex-start;
+  align-items: flex-start;
+}
+
+.bubble {
+  padding: 9px 12px;
+  border-radius: 13px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+.msg.user .bubble {
+  background: linear-gradient(135deg, #0f766e, #0369a1);
+  color: #f0fdfa;
+  border-bottom-right-radius: 5px;
+}
+
+.msg.assistant .bubble {
+  background: #101d33;
+  border: 1px solid #22304a;
+  border-bottom-left-radius: 5px;
+}
+
+.msg.error .bubble {
+  background: rgba(127, 29, 29, 0.35);
+  border: 1px solid rgba(248, 113, 113, 0.45);
+  color: #fecaca;
+  font-size: 12px;
+}
+
+.bubble p {
+  margin: 0 0 6px;
+}
+
+.bubble p:last-child {
+  margin-bottom: 0;
+}
+
+.bubble ul,
+.bubble ol {
+  margin: 4px 0;
+  padding-left: 18px;
+}
+
+.bubble pre {
+  background: #060c18;
+  border: 1px solid #1e2c44;
+  border-radius: 9px;
+  padding: 9px 10px;
+  overflow-x: auto;
+  margin: 6px 0;
+}
+
+.bubble pre code {
+  background: transparent;
+  color: #d8e3f2;
+  padding: 0;
+  font-size: 11.5px;
+  font-family: "Cascadia Code", "Consolas", monospace;
+}
+
+.bubble code {
+  font-family: "Cascadia Code", "Consolas", monospace;
+  font-size: 11.5px;
+  background: rgba(45, 212, 191, 0.12);
+  color: #9df5e6;
+  padding: 1px 5px;
+  border-radius: 5px;
+}
+
+.bubble pre code {
+  background: transparent;
+  color: #d8e3f2;
+}
+
+.bubble a {
+  color: #5eead4;
+  text-decoration: none;
+}
+
+.bubble a:hover {
+  text-decoration: underline;
+}
+
+.typing {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  padding: 3px 0;
+}
+
+.typing i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #5eead4;
+  animation: typing 1.2s infinite ease-in-out;
+}
+
+.typing i:nth-child(2) {
+  animation-delay: 0.15s;
+}
+
+.typing i:nth-child(3) {
+  animation-delay: 0.3s;
+}
+
+@keyframes typing {
+  0%, 60%, 100% {
+    transform: translateY(0);
+    opacity: 0.35;
+  }
+  30% {
+    transform: translateY(-4px);
+    opacity: 1;
+  }
+}
+
+.offer-card {
+  margin: 0 12px 10px;
+  background: #0c1b2e;
+  border: 1px dashed rgba(45, 212, 191, 0.5);
+  border-radius: 12px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.offer-card[hidden] {
+  display: none;
+}
+
+.offer-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 11px;
+  font-weight: 700;
+  color: #a7f3d0;
+}
+
+.offer-text {
+  font-size: 11.5px;
+  color: #b9c7db;
+  max-height: 74px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.offer-actions {
+  display: flex;
+  gap: 7px;
+}
+
+.offer-card small {
+  color: #93a4bd;
+  font-size: 10px;
+}
+
+.composer {
+  display: flex;
+  gap: 8px;
+  align-items: flex-end;
+  padding: 10px 12px 12px;
+  border-top: 1px solid rgba(34, 48, 74, 0.8);
+  background: rgba(10, 18, 32, 0.9);
+}
+
+.composer textarea {
+  flex: 1;
+  resize: none;
+  min-height: 38px;
+  max-height: 110px;
+  padding: 9px 11px;
+  border-radius: 11px;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.send-btn {
+  appearance: none;
+  border: none;
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
+  background: linear-gradient(135deg, #14b8a6, #0ea5e9);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  flex: 0 0 auto;
+  transition: filter 0.15s ease, transform 0.08s ease;
+}
+
+.send-btn:hover {
+  filter: brightness(1.1);
+}
+
+.send-btn:active {
+  transform: translateY(1px);
+}
+
+.send-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.send-btn svg {
+  width: 18px;
+  height: 18px;
+  fill: #04121a;
+}

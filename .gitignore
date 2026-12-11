@@ -6,19 +6,18 @@ config.json
 *.key
 *.pem
 
-# Python
+# Python (старая версия осталась в ветке legacy-python)
 __pycache__/
-*.py[cod]
-*$py.class
-*.egg-info/
-.venv/
-venv/
-env/
+*.pyc
 
-# Сборка PyInstaller (.exe)
-build/
+# Node / Vite
+node_modules/
 dist/
-*.spec
+dist-app/
+
+# Rust / Tauri
+src-tauri/target/
+src-tauri/gen/
 
 # IDE и системные файлы
 .vscode/
