@@ -422,6 +422,7 @@
   border-right: 1px solid rgba(58, 47, 74, 0.7);
 }
 .rail-brand { display: flex; justify-content: center; padding: 4px 0 12px; }
+.rail-icon svg { width: 20px; height: 20px; display: block; margin: 0 auto; }
 .rail-btn {
   display: flex; align-items: center; gap: 10px;
   appearance: none; border: 1px solid transparent; background: transparent;

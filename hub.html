@@ -10,16 +10,25 @@
   <body>
     <div class="app hub-shell">
       <nav class="rail" aria-label="Разделы">
-        <div class="rail-brand">
-          <div class="brand-avatar" id="brandAvatar"></div>
-        </div>
-        <button class="rail-btn active" data-tab="agents" type="button"><span class="rail-icon">👥</span><span>Персонажи</span></button>
-        <button class="rail-btn" data-tab="launch" type="button"><span class="rail-icon">▶</span><span>Запуск</span></button>
-        <button class="rail-btn" data-tab="dialogs" type="button"><span class="rail-icon">💬</span><span>Диалоги</span></button>
-        <button class="rail-btn" data-tab="editor" type="button"><span class="rail-icon">✎</span><span>Редактор</span></button>
-        <button class="rail-btn" data-tab="appearance" type="button"><span class="rail-icon">🎨</span><span>Персонализация</span></button>
+        <button class="rail-btn active" data-tab="agents" type="button">
+          <span class="rail-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.2"/><path d="M3.5 19c.6-3 2.8-4.5 5.5-4.5S13.9 16 14.5 19"/><circle cx="17" cy="9" r="2.4"/><path d="M16.5 14.7c2 .3 3.4 1.7 4 4.3"/></svg></span><span>Персонажи</span>
+        </button>
+        <button class="rail-btn" data-tab="launch" type="button">
+          <span class="rail-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4.5v15l13-7.5-13-7.5Z"/></svg></span><span>Запуск</span>
+        </button>
+        <button class="rail-btn" data-tab="dialogs" type="button">
+          <span class="rail-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5c-1.5 0-3-.4-4.2-1.1L3 20l1.1-5.3A8.5 8.5 0 1 1 21 11.5Z"/><path d="M8.5 10.5h7M8.5 13.5h4.5"/></svg></span><span>Диалоги</span>
+        </button>
+        <button class="rail-btn" data-tab="editor" type="button">
+          <span class="rail-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5Z"/></svg></span><span>Редактор</span>
+        </button>
+        <button class="rail-btn" data-tab="appearance" type="button">
+          <span class="rail-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 1 0 0 18c1.4 0 2-.9 2-1.9 0-.8-.6-1.4-.6-2.2 0-1 .8-1.9 2-1.9H17a4 4 0 0 0 4-4c0-4.4-4-8-9-8Z"/><circle cx="7.5" cy="10.5" r="1" fill="currentColor" stroke="none"/><circle cx="12" cy="7.5" r="1" fill="currentColor" stroke="none"/><circle cx="16.5" cy="10.5" r="1" fill="currentColor" stroke="none"/></svg></span><span>Персонализация</span>
+        </button>
         <div class="rail-spacer"></div>
-        <button class="rail-btn danger" id="exitBtn" type="button" title="Выход"><span class="rail-icon">⏻</span><span>Выход</span></button>
+        <button class="rail-btn danger" id="exitBtn" type="button" title="Выход">
+          <span class="rail-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v8"/><path d="M6.3 6.5a7 7 0 1 0 11.4 0"/></svg></span><span>Выход</span>
+        </button>
       </nav>
 
       <div class="hub-main">
@@ -79,7 +88,7 @@
               </label>
             </div>
             <div class="launch-actions">
-              <button class="btn primary" id="launchAgentBtn">▶ Запустить</button>
+              <button class="btn primary" id="launchAgentBtn">Запустить</button>
               <button class="btn" id="launchAllBtn">Запустить всех</button>
             </div>
             <div class="running-box">

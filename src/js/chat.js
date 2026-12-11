@@ -237,14 +237,90 @@ function toggleChatsPanel(force) {
   if (show) renderChatsList();
 }
 
+function cleanGeneratedTitle(raw) {
+  if (!raw) return "";
+  let t = String(raw)
+    .replace(/^\s*(?:title|название)\s*[:\-]\s*/i, "")
+    .replace(/["«»]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  // Отрезаем возможный тег эмоции и хвост после него.
+  t = t.replace(/^\[[^\]]+\]\s*/, "").trim();
+  // Берём только первую содержательную строку.
+  t = t.split("\n")[0].trim().replace(/\.$/, "").trim();
+  const words = t.split(/\s+/).filter(Boolean).slice(0, 6);
+  t = words.join(" ");
+  return t.slice(0, 80);
+}
+
+/**
+ * Просит модель придумать короткое название диалога (2–5 слов) по переписке.
+ * Вызывается после каждого обмена, но запрос уходит только если названия ещё нет
+ * или тема диалога заметно сменилась (последнее сообщение пользователя сильно
+ * отличается от начала и прошло >= 2 обменов с момента последнего заголовка).
+ */
+async function suggestChatTitle({ config: cfg, agent, emotions, messages, currentTitle, userText }) {
+  const exchangeCount = messages.filter((m) => m.role === "user").length;
+  const hasTitle = Boolean(currentTitle && currentTitle !== "Новый диалог");
+  // После первого обмена название обязательно генерируем. Дальше — только при смене темы:
+  // проверяем каждые 4 обмена или когда тема последнего сообщения не пересекается с заголовком.
+  const shouldRegenerate =
+    !hasTitle ||
+    exchangeCount >= 4 && exchangeCount % 4 === 0 ||
+    (exchangeCount >= 3 && topicLikelyChanged(currentTitle, userText));
+  if (!shouldRegenerate) return currentTitle || "";
+
+  const transcript = messages
+    .slice(-8)
+    .map((m) => `${m.role === "user" ? "Пользователь" : "Ассистент"}: ${String(m.content || "").slice(0, 300)}`)
+    .join("\n")
+    .slice(0, 2400);
+
+  try {
+    const result = await invoke("chat_completion", {
+      request: {
+        base_url: cfg.api.base_url,
+        api_key: cfg.api.api_key || "",
+        model: cfg.api.model,
+        messages: [
+          {
+            role: "user",
+            content:
+              `Придумай короткое название этого диалога в 2–5 слов, отражающее его главную тему. ` +
+              `Ответь ТОЛЬКО названием, без кавычек, без точки в конце и без пояснений.\n\n${transcript}`,
+          },
+        ],
+        emotions: (emotions || []).map((i) => i.name),
+        system_prompt:
+          "Ты помогаешь придумывать заголовки диалогов. Отвечай только названием: 2–5 слов, по-русски, без кавычек и пояснений.",
+        grumpy_mode: Boolean(agent?.grumpy_mode ?? cfg.persona?.grumpy_mode),
+      },
+    });
+    const named = cleanGeneratedTitle(result?.content || "");
+    return named || currentTitle || "";
+  } catch {
+    return currentTitle || "";
+  }
+}
+
+function topicLikelyChanged(title, userText) {
+  if (!title || !userText) return false;
+  const stop = new Set(["как", "что", "это", "для", "про", "нем", "она", "он", "они", "быть", "или", "привет", "помощь", "расскажи", "напиши", "объясни"]);
+  const titleWords = new Set(title.toLowerCase().split(/[^a-zа-яё0-9]+/i).filter((w) => w.length > 3 && !stop.has(w)));
+  if (!titleWords.size) return false;
+  const userWords = userText.toLowerCase().split(/[^a-zа-яё0-9]+/i).filter((w) => w.length > 3);
+  const overlap = userWords.some((w) => titleWords.has(w) || [...titleWords].some((tw) => tw.startsWith(w.slice(0, 4)) || w.startsWith(tw.slice(0, 4))));
+  return !overlap;
+}
+
 async function renameCurrentChat() {
   if (!currentChat?.id) return;
   const title = (UI.chatTitleInput?.value || "").trim().slice(0, 80);
   if (!title) { UI.chatTitleInput.value = currentChat.title || "Новый диалог"; return; }
   try {
     const updated = await invoke("rename_chat", { chatId: currentChat.id, title });
-    currentChat = updated;
-    chats = chats.map((c) => (c.id === updated.id ? updated : c));
+    currentChat = { ...updated, titleManuallySet: true };
+    chats = chats.map((c) => (c.id === updated.id ? currentChat : c));
     renderChatsList();
   } catch {}
 }
@@ -433,12 +509,24 @@ async function send(text) {
 
     const updatedMessages = [...prior, { role: "user", content: trimmed }, { role: "assistant", content: clean }];
     currentChat = { ...(currentChat || chat), messages: updatedMessages };
-    // Авто-заголовок из первого сообщения, если ещё дефолтный и пользователь не переименовывал.
+    // Название придумывает сама нейросеть (см. suggestChatTitle ниже): короткая фраза в пару слов
+    // по теме диалога. Не перезаписываем вручную заданное пользователем название.
     let nextTitle = currentChat.title;
-    if (!nextTitle || nextTitle === "Новый диалог") {
-      nextTitle = trimmed.replace(/\s+/g, " ").slice(0, 48) || "Новый диалог";
-      currentChat.title = nextTitle;
-      if (UI.chatTitleInput) UI.chatTitleInput.value = nextTitle;
+    const userNamed = Boolean(currentChat?.titleManuallySet);
+    if (!userNamed) {
+      const suggested = await suggestChatTitle({
+        config,
+        agent,
+        emotions,
+        messages: updatedMessages,
+        currentTitle: nextTitle,
+        userText: trimmed,
+      });
+      nextTitle = suggested || nextTitle || "Новый диалог";
+      if (nextTitle && nextTitle !== currentChat.title) {
+        currentChat.title = nextTitle;
+        if (UI.chatTitleInput) UI.chatTitleInput.value = nextTitle;
+      }
     }
 
     typing.remove();
@@ -457,6 +545,8 @@ async function send(text) {
     const addedCost = ((Number(result?.inputTokens) || 0) / 1e6) * (Number(config.api.input_price_per_1m) || 0)
       + ((Number(result?.outputTokens) || 0) / 1e6) * (Number(config.api.output_price_per_1m) || 0);
     await persistCurrent({ messages: updatedMessages, title: nextTitle, inputTokens: inTok, outputTokens: outTok, cost: Number(currentChat.cost || 0) + addedCost });
+    // Если нейросеть переименовала диалог — обновляем список, чтобы новый заголовок был виден сразу.
+    renderChatsList();
   } catch (error) {
     typing.remove();
     addErrorMessage(String(error));

@@ -14,11 +14,19 @@ const ctx = getInstanceContext();
 const INSTANCE_ID = ctx.instanceId;
 
 const GRAB_PIVOT_Y_RATIO = 0.15;
-const GRAVITY = 1500; // logical px/s^2
-const AIR_DRAG = 0.6; // 1/s — экспоненциальное затухание скорости в полёте
-const MAX_FLY_SPEED = 2600;
-const LAND_SPEED = 90;
-const LAND_VY_THRESHOLD = 120;
+// Гравитация в 1.5 раза сильнее, чем в v1.2.0 (было 1500*0.55≈825): падение и остановка заметно бодрее.
+const GRAVITY = 2250; // logical px/s^2
+const GRAVITY_FACTOR = 1.0;
+const AIR_DRAG = 0.55; // 1/s — экспоненциальное затухание скорости в полёте
+const MAX_FLY_SPEED = 3200;
+const LAND_SPEED = 110;
+const LAND_VY_THRESHOLD = 160;
+const FLOOR_RESTITUTION = 0.28; // отскок от «пола» над панелью задач
+const WALL_RESTITUTION = 0.45; // отскок от боковых стенок монитора
+const CEILING_RESTITUTION = 0.25; // отскок от воображаемого потолка (2 высоты экрана вверх)
+const CEILING_HEIGHT_FACTOR = 2;
+// Спрайт считается стоящим, только если видимая часть (не прозрачный хвост окна) касается пола.
+const SPRITE_BOTTOM_RATIO = 0.92;
 
 let config = null;
 let emotions = agentEmotions(null, INSTANCE_ID);
@@ -50,7 +58,10 @@ let posX = 0; // logical px (screen coords of window top-left)
 let posY = 0;
 let flyVX = 0;
 let flyVY = 0;
-let floorY = null; // logical Y верха окна, когда персонаж «стоит» над треем
+let floorY = null; // logical Y верха окна, когда видимый низ спрайта касается пола над треем
+let workBounds = null; // {x,y,w,h} logical — рабочая область монитора (без панели задач)
+let monitorBounds = null; // {x,y,w,h} logical — весь монитор
+let ceilingY = null; // logical Y потолка: верх рабочей области минус 2 высоты экрана
 let lastSetX = null;
 let lastSetY = null;
 let lastFrameTime = performance.now();
@@ -96,15 +107,54 @@ async function getMonitor() {
   try { return await primaryMonitor(); } catch { return null; }
 }
 
+function windowHeightLogical() {
+  return metrics.height || metrics.top + metrics.size + metrics.bottom;
+}
+
+function spriteBottomOffsetLogical() {
+  // Смещение от верха окна до видимого низа спрайта (окно выше персонажа на top, sprite внутри — size).
+  return metrics.top + metrics.size * SPRITE_BOTTOM_RATIO;
+}
+
+function computeBoundsFromMetrics() {
+  if (!metrics.workWidth) return false;
+  const sf = metrics.scale || scale || 1;
+  workBounds = {
+    x: metrics.workX / sf,
+    y: metrics.workY / sf,
+    w: metrics.workWidth / sf,
+    h: metrics.workHeight / sf,
+  };
+  monitorBounds = {
+    x: (metrics.monitorX ?? metrics.workX) / sf,
+    y: (metrics.monitorY ?? metrics.workY) / sf,
+    w: (metrics.monitorWidth ?? metrics.workWidth) / sf,
+    h: (metrics.monitorHeight ?? metrics.workHeight) / sf,
+  };
+  floorY = workBounds.y + workBounds.h - spriteBottomOffsetLogical();
+  ceilingY = workBounds.y - CEILING_HEIGHT_FACTOR * monitorBounds.h;
+  return true;
+}
+
 async function refreshFloor() {
   const m = await getMonitor();
-  if (!m) { floorY = null; return; }
+  if (!m) { if (!computeBoundsFromMetrics()) { floorY = null; } return; }
   const sf = m.scaleFactor || scale || 1;
   const wa = m.workArea;
-  const workTop = wa.position.y / sf;
-  const workH = wa.size.height / sf;
-  const winH = metrics.height || metrics.top + metrics.size + metrics.bottom;
-  floorY = workTop + workH - winH;
+  workBounds = {
+    x: wa.position.x / sf,
+    y: wa.position.y / sf,
+    w: wa.size.width / sf,
+    h: wa.size.height / sf,
+  };
+  monitorBounds = {
+    x: m.position.x / sf,
+    y: m.position.y / sf,
+    w: m.size.width / sf,
+    h: m.size.height / sf,
+  };
+  floorY = workBounds.y + workBounds.h - spriteBottomOffsetLogical();
+  ceilingY = workBounds.y - CEILING_HEIGHT_FACTOR * monitorBounds.h;
 }
 
 async function refreshConfig() {
@@ -118,6 +168,7 @@ async function refreshConfig() {
   scale = metrics.scale || window.devicePixelRatio || 1;
   posX = metrics.x / scale;
   posY = metrics.y / scale;
+  computeBoundsFromMetrics();
   await refreshFloor();
   if (floorY !== null) posY = Math.min(posY, floorY);
 }
@@ -331,8 +382,8 @@ function tick(now) {
     const targetAngle = clamp(velX * 0.022, -38, 38);
     angularVelocity += (130 * (targetAngle - angle) - 11.5 * angularVelocity) * dt;
   } else if (flying) {
-    // Гравитация + сопротивление воздуха: скорость постепенно затухает.
-    flyVY += GRAVITY * dt * 0.55; // мягкая гравитация, чтобы полёт был плавным
+    // Реалистичная физика полёта: гравитация (×1.5 от v1.2.0) + сопротивление воздуха.
+    flyVY += GRAVITY * GRAVITY_FACTOR * dt;
     const dragK = Math.exp(-AIR_DRAG * dt);
     flyVX *= dragK;
     flyVY *= dragK;
@@ -340,32 +391,51 @@ function tick(now) {
     flyVY = clamp(flyVY, -MAX_FLY_SPEED, MAX_FLY_SPEED);
     posX += flyVX * dt;
     posY += flyVY * dt;
-    // Боковые границы монитора — мягкий отскок.
-    if (floorY !== null) {
-      // posY ограничен полом ниже; X не клампим жёстко, персонаж может улететь за край — вернём приземлением.
+
+    const winW = metrics.width || metrics.side * 2 + metrics.size;
+    let landedNow = false;
+
+    // Стены монитора: персонаж отскакивает и остаётся на экране при любом броске.
+    if (monitorBounds) {
+      const minX = monitorBounds.x;
+      const maxX = monitorBounds.x + monitorBounds.w - winW;
+      if (posX < minX) {
+        posX = minX;
+        if (flyVX < 0) { flyVX = -flyVX * WALL_RESTITUTION; angularVelocity += clamp(flyVX * 0.002, -3, 3); }
+      } else if (posX > maxX) {
+        posX = maxX;
+        if (flyVX > 0) { flyVX = -flyVX * WALL_RESTITUTION; angularVelocity += clamp(flyVX * 0.002, -3, 3); }
+      }
     }
+
+    // Потолок: примерно 2 высоты экрана вверх от рабочей области — подскок не ограничен экраном,
+    // но и не улетает в бесконечность.
+    if (ceilingY !== null && posY < ceilingY) {
+      posY = ceilingY;
+      if (flyVY < 0) flyVY = -flyVY * CEILING_RESTITUTION;
+    }
+
+    // Пол: видимый низ спрайта бьётся о границу рабочей области (прямо над панелью задач/треем)
+    // при любом разрешении и масштабе — границы пересчитываются из Monitor.workArea.
     if (floorY !== null && posY >= floorY) {
       posY = floorY;
       const impact = Math.abs(flyVY);
-      moveWindow();
-      // Приземление: отскок слабее, если удар сильный — небольшой подскок.
       if (impact > LAND_VY_THRESHOLD) {
-        flyVY = -flyVY * 0.22;
-        flying = true;
+        flyVY = -flyVY * FLOOR_RESTITUTION;
         angularVelocity += clamp(flyVX * 0.003, -4, 4);
-        // не приземляемся окончательно, пока есть вертикальная скорость/горизонталь
-        if (Math.abs(flyVY) < LAND_SPEED && Math.abs(flyVX) < LAND_SPEED) {
-          land().catch(() => {});
-        }
+        if (Math.abs(flyVY) < LAND_SPEED && Math.abs(flyVX) < LAND_SPEED) landedNow = true;
       } else {
-        land().catch(() => {});
+        landedNow = true;
       }
-    } else {
-      moveWindow();
     }
-    // Если почти остановились в воздухе (бросок вверх с малой скоростью) — тоже «приземляемся» гравитацией.
-    const speed = Math.hypot(flyVX, flyVY);
-    if (flying && speed < LAND_SPEED && floorY !== null && posY >= floorY - 1) land().catch(() => {});
+
+    moveWindow();
+    if (landedNow) {
+      land().catch(() => {});
+    } else {
+      const speed = Math.hypot(flyVX, flyVY);
+      if (flying && speed < LAND_SPEED && floorY !== null && posY >= floorY - 1) land().catch(() => {});
+    }
     angularVelocity += (-160 * angle - 10.5 * angularVelocity) * dt;
   } else {
     angularVelocity += (-160 * angle - 10.5 * angularVelocity) * dt;

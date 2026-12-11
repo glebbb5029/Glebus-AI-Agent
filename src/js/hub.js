@@ -26,7 +26,6 @@ const UI = {
   sizeSlider: $("sizeSlider"),
   sizeValue: $("sizeValue"),
   sizePreviewHost: $("sizePreviewHost"),
-  brandAvatar: $("brandAvatar"),
   saveBtn: $("saveBtn"),
   tabTitle: $("tabTitle"),
   tabSubtitle: $("tabSubtitle"),
@@ -144,10 +143,18 @@ function switchTab(tab) {
 }
 
 async function refreshRunning() {
-  try { runningInstances = await invoke("list_instances"); } catch { runningInstances = []; }
-  renderAgentsList();
-  renderRunningList();
-  renderAgentSelects();
+  // Короткие повторные попытки: окно могло только что создаться, реестр в Rust обновляется синхронно при запуске,
+  // но list_instances в момент клика может ещё не видеть инстанс — поэтому ждём и переспрашиваем.
+  for (let attempt = 0; attempt < 4; attempt++) {
+    try {
+      const ids = await invoke("list_instances");
+      if (Array.isArray(ids)) runningInstances = ids;
+    } catch { runningInstances = []; }
+    renderAgentsList();
+    renderRunningList();
+    renderAgentSelects();
+    if (attempt < 3) await new Promise((r) => setTimeout(r, 120 * (attempt + 1)));
+  }
 }
 
 function agentById(id) {
@@ -157,7 +164,6 @@ function agentById(id) {
 function isRunning(id) { return runningInstances.includes(id); }
 
 async function init() {
-  UI.brandAvatar.innerHTML = mascotSVG("idle");
   bindEvents();
   bindTabs();
 
@@ -1024,8 +1030,22 @@ function uniqueAgentId() {
   return `agent${i}`;
 }
 
+function normalizeAgentName(name) {
+  return String(name || "").replace(/\s+/g, " ").trim().slice(0, 48);
+}
+
+function agentNameTaken(name, exceptId) {
+  const norm = normalizeAgentName(name).toLowerCase();
+  if (!norm) return false;
+  return (config?.agents || []).some((a) => a.id !== exceptId && normalizeAgentName(a.name).toLowerCase() === norm);
+}
+
 async function createAgent(name) {
-  const clean = String(name || "").replace(/\s+/g, " ").trim().slice(0, 48) || `Персонаж ${(config?.agents?.length || 0) + 1}`;
+  const clean = normalizeAgentName(name) || `Персонаж ${(config?.agents?.length || 0) + 1}`;
+  if (agentNameTaken(clean)) {
+    showToast(`Персонаж с именем «${clean}» уже istnieje — выберите другое имя`, true);
+    return;
+  }
   const base = agentById(editingAgentId) || config?.agents?.[0];
   const agent = {
     id: uniqueAgentId(), name: clean, created_at: Date.now(),
@@ -1264,9 +1284,14 @@ function bindEvents() {
     await renderBackgroundPreview();
   });
   UI.renameAgentBtn?.addEventListener("click", async () => {
-    const name = (UI.editorAgentName?.value || "").replace(/\s+/g, " ").trim().slice(0, 48);
+    const name = normalizeAgentName(UI.editorAgentName?.value || "");
     const agent = agentById(editingAgentId);
     if (!agent || !name) return;
+    if (agentNameTaken(name, agent.id)) {
+      showToast(`Персонаж с именем «${name}» уже существует — выберите другое имя`, true);
+      UI.editorAgentName.value = agent.name;
+      return;
+    }
     agent.name = name;
     await saveConfig(true);
     renderAgentSelects();

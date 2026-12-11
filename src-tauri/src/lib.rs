@@ -1400,6 +1400,16 @@ struct OverlayMetrics {
     scale: f64,
     x: i32,
     y: i32,
+    /// Границы рабочей области (без панели задач) в физических px — «пол» и стены мира в оверлее.
+    work_x: i32,
+    work_y: i32,
+    work_width: u32,
+    work_height: u32,
+    /// Границы монитора целиком в физических px.
+    monitor_x: i32,
+    monitor_y: i32,
+    monitor_width: u32,
+    monitor_height: u32,
 }
 
 fn monitor_bounds(window: &WebviewWindow) -> Option<(i32, i32, u32, u32)> {
@@ -1469,7 +1479,13 @@ fn apply_geometry_for(app: &AppHandle, instance_id: &str) -> Result<OverlayMetri
     }
     overlay.set_position(PhysicalPosition::new(x, y)).map_err(|error| format!("Не удалось переместить окно: {error}"))?;
     let _ = position_chat_for(app, instance_id);
-    Ok(OverlayMetrics { size, side, top, bottom, width, height, scale, x, y })
+    let (work_x, work_y, work_width, work_height) = monitor_work_area(&overlay).unwrap_or((x, y, physical_width, physical_height));
+    let (monitor_x, monitor_y, monitor_width, monitor_height) = monitor_bounds(&overlay).unwrap_or((work_x, work_y, work_width, work_height));
+    Ok(OverlayMetrics {
+        size, side, top, bottom, width, height, scale, x, y,
+        work_x, work_y, work_width, work_height,
+        monitor_x, monitor_y, monitor_width, monitor_height,
+    })
 }
 
 fn apply_geometry(app: &AppHandle) -> Result<OverlayMetrics, String> {
@@ -1629,9 +1645,15 @@ fn launch_instance_impl(app: &AppHandle, agent_id: &str, hide_hub: bool) -> Resu
     let _ = apply_geometry_for(app, &instance_id);
     overlay.show().map_err(|error| format!("Не удалось показать персонажа: {error}"))?;
     let _ = overlay.set_always_on_top(true);
+    // ensure_instance_windows регистрирует инстанс ДО показа окна; если в реестре его почему-то нет — добавляем сейчас,
+    // чтобы list_instances сразу возвращал его и хаб мог перерисовать кнопки.
+    if let Ok(mut map) = app.state::<AppState>().instances.lock() {
+        map.entry(instance_id.clone()).or_default();
+    }
     if hide_hub {
         if let Some(hub) = app.get_webview_window("hub") { let _ = hub.hide(); }
     }
+    let _ = app.emit_to("hub", "instances-changed", json!({}));
     Ok(instance_id)
 }
 
