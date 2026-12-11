@@ -177,13 +177,13 @@ class ChatWindow(QWidget):
     Компактный «Пузырь раздумий» рядом с персонажем на рабочем столе.
 
     Сохраняет совместимый с main.py интерфейс сигналов и методов:
-    - emotion_changed(str)
+    - emotion_changed(str, int) — эмоция и задержка автосброса в IDLE (мс);
     - usage_updated(int, int, float)
     - open_hub_requested()
     - model_changed(str)
     """
 
-    emotion_changed = pyqtSignal(str)
+    emotion_changed = pyqtSignal(str, int)
     usage_updated = pyqtSignal(int, int, float)
     open_hub_requested = pyqtSignal()
     model_changed = pyqtSignal(str)
@@ -192,6 +192,8 @@ class ChatWindow(QWidget):
     TAIL_MARGIN = 22
     SECONDS_PER_CHAR = 0.05
     MIN_AUTOHIDE_MS = 1000
+    # Через сколько миллисекунд после ответа персонаж возвращается в IDLE
+    EMOTION_AUTO_RESET_MS = 2000
 
     def __init__(self, config: ConfigManager, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -612,7 +614,8 @@ class ChatWindow(QWidget):
 
         # Любая ошибка на этом этапе не должна скрывать персонажа с рабочего стола
         try:
-            self.emotion_changed.emit(EMOTION_THINKING)
+            # 0 мс — эмоция размышления держится всё время генерации ответа
+            self.emotion_changed.emit(EMOTION_THINKING, 0)
 
             api = self.config.api
             persona = self.config.persona
@@ -665,8 +668,12 @@ class ChatWindow(QWidget):
                 self._session_cost,
             )
 
-            # Передаём эмоцию персонажу (overlay сам вернёт её в IDLE через 2 секунды)
-            self.emotion_changed.emit(response.emotion or EMOTION_IDLE)
+            # Передаём эмоцию персонажу. Через 2 секунды после ответа overlay
+            # автоматически вернёт персонажа в спокойное состояние IDLE.
+            self.emotion_changed.emit(
+                response.emotion or EMOTION_IDLE,
+                self.EMOTION_AUTO_RESET_MS,
+            )
 
             # Автоскрытие пузыря спустя 0,05 секунд * кол-во символов
             hide_delay_ms = max(
@@ -688,7 +695,7 @@ class ChatWindow(QWidget):
             self._resize_to_fit()
 
             # Показываем эмоцию злости на 2 секунды (overlay сам вернёт в IDLE)
-            self.emotion_changed.emit(EMOTION_ANGRY)
+            self.emotion_changed.emit(EMOTION_ANGRY, self.EMOTION_AUTO_RESET_MS)
 
             hide_delay_ms = max(
                 self.MIN_AUTOHIDE_MS,
