@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import math
 import random
+import time
 from pathlib import Path
 from typing import Any
 
@@ -357,14 +358,24 @@ class PetOverlay(QWidget):
     quit_requested = pyqtSignal()
     grumpy_nudge_chat_requested = pyqtSignal()
 
-    # Дополнительное пространство сверху окна для значка «лампочки» и облачка ворчания
-    TOP_EXTRA_HEIGHT = 54
-    SIDE_EXTRA_WIDTH = 44
-
     # Базовый размер персонажа (1.0x) и допустимый диапазон ползунка в Хабе
     BASE_PET_SIZE = 160
     MIN_PET_SIZE = 80
     MAX_PET_SIZE = 350
+
+    # Запас невидимых отступов (40% от спрайта), чтобы при наклоне не обрезались уши/волосы
+    PADDING_RATIO = 0.40
+    MIN_SIDE_PADDING = 48
+    MIN_TOP_PADDING = 58
+    MIN_BOTTOM_PADDING = 36
+
+    # Точка захвата (макушка / между ушами: x = center, y = top + 0.15 * height)
+    GRAB_PIVOT_Y_RATIO = 0.15
+
+    # Физика маятника (~60 FPS) и порог резкого броска (пикселей/сек)
+    PHYSICS_INTERVAL_MS = 16
+    THROW_SPEED_THRESHOLD = 1100.0
+    EMOTION_RESET_MS = 2000
 
     def __init__(self, config: ConfigManager, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -385,16 +396,36 @@ class PetOverlay(QWidget):
         self._phase: float = 0.0
         self._is_blinking: bool = False
 
-        # Ресурсы пользовательской картинки (PNG / GIF / SVG)
-        self._pixmap: QPixmap | None = None
+        # Оригинальные несжатые ресурсы пользовательской картинки (PNG / GIF / SVG)
+        self._original_pixmap: QPixmap | None = None
+        self._scaled_pixmap_cache: QPixmap | None = None
+        self._scaled_cache_key: tuple[int, int, float] | None = None
         self._movie: QMovie | None = None
         self._svg_renderer: Any = None
 
-        # Состояние перетаскивания мышью
+        # Состояние перетаскивания мышью и физика пружинного маятника (~60 FPS)
         self._dragging: bool = False
         self._press_global_pos: QPoint = QPoint()
         self._press_window_pos: QPoint = QPoint()
         self._drag_moved: bool = False
+        self._last_cursor_global: QPointF = QPointF()
+        self._last_cursor_time: float = 0.0
+        self._cursor_vx: float = 0.0
+        self._cursor_vy: float = 0.0
+        self._prev_cursor_vx: float = 0.0
+        self._last_release_speed: float = 0.0
+        self._pendulum_angle: float = 0.0
+        self._pendulum_angular_vel: float = 0.0
+        self._last_physics_time: float = time.monotonic()
+
+        self._physics_timer = QTimer(self)
+        self._physics_timer.setInterval(self.PHYSICS_INTERVAL_MS)
+        self._physics_timer.timeout.connect(self._on_physics_tick)
+
+        # Таймер автоматического возврата эмоции в спокойное состояние IDLE (2 сек)
+        self._emotion_reset_timer = QTimer(self)
+        self._emotion_reset_timer.setSingleShot(True)
+        self._emotion_reset_timer.timeout.connect(self._on_emotion_reset_timeout)
 
         # Состояние значка «лампочки» (реакция на буфер обмена на 5 секунд)
         self._clipboard_text: str = ""
@@ -450,21 +481,35 @@ class PetOverlay(QWidget):
         self._load_media_for_emotion(self._emotion)
         self.update()
 
+    def _side_padding(self) -> int:
+        return max(self.MIN_SIDE_PADDING, int(round(self._pet_size * self.PADDING_RATIO)))
+
+    def _top_padding(self) -> int:
+        return max(self.MIN_TOP_PADDING, int(round(self._pet_size * self.PADDING_RATIO)))
+
+    def _bottom_padding(self) -> int:
+        return max(
+            self.MIN_BOTTOM_PADDING, int(round(self._pet_size * (self.PADDING_RATIO * 0.85)))
+        )
+
     def _apply_window_size(self) -> None:
         """
-        Жёстко фиксирует размер окна оверлея под выбранный размер персонажа.
+        Жёстко фиксирует размер окна оверлея под выбранный размер персонажа
+        с запасом ~40% вокруг спрайта для вращения маятника без обрезания краёв.
 
         На Windows 10 прозрачное окно без layout может схлопнуться в 1 пиксель,
         поэтому размер задаётся одновременно через setFixedSize, resize и adjustSize.
         """
-        total_w = self._pet_size + self.SIDE_EXTRA_WIDTH * 2
-        total_h = self._pet_size + self.TOP_EXTRA_HEIGHT + 12
+        total_w = self._pet_size + self._side_padding() * 2
+        total_h = self._pet_size + self._top_padding() + self._bottom_padding()
         target = QSize(total_w, total_h)
         self.setMinimumSize(target)
         self.setMaximumSize(target)
         self.setFixedSize(target)
         self.resize(target)
         self.adjustSize()
+        self._scaled_pixmap_cache = None
+        self._scaled_cache_key = None
 
     def showEvent(self, event: QShowEvent) -> None:  # noqa: N802
         """Повторно фиксирует размер при показе окна (защита от схлопывания на Windows)."""
@@ -516,30 +561,58 @@ class PetOverlay(QWidget):
         if pet <= 0:
             pet = max(self.MIN_PET_SIZE, min(self.width(), self.height()))
         return QRectF(
-            self.SIDE_EXTRA_WIDTH,
-            self.TOP_EXTRA_HEIGHT,
+            self._side_padding(),
+            self._top_padding(),
             pet,
             pet,
+        )
+
+    def pet_grab_pivot(self) -> QPointF:
+        """Точка захвата за макушку (x = центр, y = 15% от верхнего края спрайта)."""
+        rect = self.pet_visual_rect()
+        return QPointF(
+            rect.center().x(),
+            rect.top() + rect.height() * self.GRAB_PIVOT_Y_RATIO,
         )
 
     def bulb_rect(self) -> QRectF:
         """Возвращает прямоугольник кликабельного значка «лампочки» над персонажем."""
         size = 38.0
-        cx = self.width() / 2.0
-        return QRectF(cx - size / 2.0, 8.0, size, size)
+        pet_rect = self.pet_visual_rect()
+        cx = pet_rect.center().x()
+        top_y = max(6.0, pet_rect.top() - size - 8.0)
+        return QRectF(cx - size / 2.0, top_y, size, size)
 
-    def set_emotion(self, emotion: str) -> None:
-        """Меняет текущую эмоцию персонажа и обновляет отображаемую графику."""
-        if emotion == self._emotion and (
-            self._pixmap is not None
+    def set_emotion(self, emotion: str, auto_reset_ms: int | None = None) -> None:
+        """
+        Меняет текущую эмоцию персонажа и обновляет отображаемую графику.
+
+        Для временных эмоций (HAPPY, ANGRY и т.д.) автоматически запускает таймер
+        возврата в IDLE через 2 секунды. Любой новый вызов set_emotion сбрасывает
+        предыдущий таймер.
+        """
+        self._emotion_reset_timer.stop()
+
+        need_reload = emotion != self._emotion or not (
+            self._original_pixmap is not None
             or self._movie is not None
             or self._svg_renderer is not None
             or not self._resolve_image_path(emotion)
-        ):
-            return
-        self._emotion = emotion
-        self._load_media_for_emotion(emotion)
-        self.update()
+        )
+        if need_reload:
+            self._emotion = emotion
+            self._load_media_for_emotion(emotion)
+            self.update()
+
+        if emotion not in (EMOTION_IDLE, EMOTION_THINKING, EMOTION_DRAG):
+            delay = self.EMOTION_RESET_MS if auto_reset_ms is None else auto_reset_ms
+            if delay > 0:
+                self._emotion_reset_timer.start(delay)
+
+    def _on_emotion_reset_timeout(self) -> None:
+        """Плавно возвращает персонажа в спокойное состояние IDLE по таймеру."""
+        if not self._dragging and self._emotion != EMOTION_THINKING:
+            self.set_emotion(EMOTION_IDLE, auto_reset_ms=0)
 
     def current_emotion(self) -> str:
         return self._emotion
@@ -561,11 +634,16 @@ class PetOverlay(QWidget):
             self._movie.stop()
             self._movie.deleteLater()
             self._movie = None
-        self._pixmap = None
+        self._original_pixmap = None
+        self._scaled_pixmap_cache = None
+        self._scaled_cache_key = None
         self._svg_renderer = None
 
     def _load_media_for_emotion(self, emotion: str) -> None:
-        """Загружает PNG, GIF или SVG для указанной эмоции, либо включает встроенный смайлик."""
+        """
+        Загружает оригинальный несжатый PNG, GIF или SVG для указанной эмоции,
+        либо включает встроенный векторный смайлик.
+        """
         self._clear_media()
         path_str = self._resolve_image_path(emotion)
         if not path_str:
@@ -577,6 +655,8 @@ class PetOverlay(QWidget):
 
         suffix = path.suffix.lower()
         if suffix == ".gif":
+            # Не вызываем setScaledSize на QMovie, чтобы currentPixmap() всегда
+            # возвращал исходный несжатый кадр, а масштабирование шло от оригинала.
             movie = QMovie(str(path))
             if movie.isValid():
                 movie.frameChanged.connect(self.update)
@@ -589,7 +669,7 @@ class PetOverlay(QWidget):
         else:
             pixmap = QPixmap(str(path))
             if not pixmap.isNull():
-                self._pixmap = pixmap
+                self._original_pixmap = pixmap
 
     # --- Живые реакции на буфер обмена (лампочка на 5 секунд) ---
 
@@ -615,7 +695,7 @@ class PetOverlay(QWidget):
         self._phase = (self._phase + 0.14) % (math.tau * 100)
         # Обновляем кадр, если рисуется встроенный векторный смайлик или видна лампочка
         if (
-            self._pixmap is None
+            self._original_pixmap is None
             and self._movie is None
             and self._svg_renderer is None
         ) or self._bulb_visible:
@@ -701,15 +781,24 @@ class PetOverlay(QWidget):
 
         pet_rect = self.pet_visual_rect()
 
-        # 1. Рисуем либо пользовательский файл (GIF / SVG / PNG), либо векторный смайлик
+        # 1. Рисуем персонажа с учётом наклона пружинного маятника вокруг макушки
+        painter.save()
+        if abs(self._pendulum_angle) > 0.05:
+            pivot = self.pet_grab_pivot()
+            painter.translate(pivot)
+            painter.rotate(self._pendulum_angle)
+            painter.translate(-pivot)
+
         if self._movie is not None:
             frame = self._movie.currentPixmap()
             if not frame.isNull():
-                self._draw_scaled_pixmap(painter, frame, pet_rect)
+                self._draw_scaled_pixmap(painter, frame, pet_rect, use_cache=False)
         elif self._svg_renderer is not None:
             self._draw_svg(painter, pet_rect)
-        elif self._pixmap is not None:
-            self._draw_scaled_pixmap(painter, self._pixmap, pet_rect)
+        elif self._original_pixmap is not None:
+            self._draw_scaled_pixmap(
+                painter, self._original_pixmap, pet_rect, use_cache=True
+            )
         else:
             draw_default_mascot(
                 painter,
@@ -718,6 +807,7 @@ class PetOverlay(QWidget):
                 phase=self._phase,
                 is_blinking=self._is_blinking,
             )
+        painter.restore()
 
         # 2. Если активен значок «лампочки» — рисуем его поверх головы персонажа
         if self._bulb_visible:
@@ -728,17 +818,45 @@ class PetOverlay(QWidget):
         painter.end()
 
     def _draw_scaled_pixmap(
-        self, painter: QPainter, pixmap: QPixmap, target: QRectF
+        self,
+        painter: QPainter,
+        pixmap: QPixmap,
+        target: QRectF,
+        *,
+        use_cache: bool = False,
     ) -> None:
-        scaled = pixmap.scaled(
-            int(target.width()),
-            int(target.height()),
-            Qt.AspectRatioMode.KeepAspectRatio,
-            Qt.TransformationMode.SmoothTransformation,
-        )
-        x = target.left() + (target.width() - scaled.width()) / 2.0
-        y = target.top() + (target.height() - scaled.height()) / 2.0
-        painter.drawPixmap(int(x), int(y), scaled)
+        """
+        Масштабирует изображение напрямую от оригинального QPixmap с учётом
+        devicePixelRatio (HiDPI), KeepAspectRatio и SmoothTransformation.
+        """
+        dpr = max(1.0, float(self.devicePixelRatioF()))
+        phys_w = max(1, int(round(target.width() * dpr)))
+        phys_h = max(1, int(round(target.height() * dpr)))
+        cache_key = (phys_w, phys_h, dpr)
+
+        if (
+            use_cache
+            and self._scaled_pixmap_cache is not None
+            and self._scaled_cache_key == cache_key
+        ):
+            scaled = self._scaled_pixmap_cache
+        else:
+            scaled = pixmap.scaled(
+                phys_w,
+                phys_h,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+            scaled.setDevicePixelRatio(dpr)
+            if use_cache:
+                self._scaled_pixmap_cache = scaled
+                self._scaled_cache_key = cache_key
+
+        logical_w = scaled.width() / dpr
+        logical_h = scaled.height() / dpr
+        x = target.left() + (target.width() - logical_w) / 2.0
+        y = target.top() + (target.height() - logical_h) / 2.0
+        painter.drawPixmap(QPointF(x, y), scaled)
 
     def _draw_svg(self, painter: QPainter, target: QRectF) -> None:
         default_size = self._svg_renderer.defaultSize()
@@ -806,7 +924,9 @@ class PetOverlay(QWidget):
         font.setWeight(QFont.Weight.DemiBold)
         painter.setFont(font)
 
-        bubble_rect = QRectF(4.0, 6.0, self.width() - 8.0, 38.0)
+        pet_rect = self.pet_visual_rect()
+        bubble_y = max(4.0, pet_rect.top() - 44.0)
+        bubble_rect = QRectF(4.0, bubble_y, self.width() - 8.0, 38.0)
         painter.setPen(QPen(QColor("#475569"), 1.2))
         painter.setBrush(QColor(15, 23, 42, 235))
         painter.drawRoundedRect(bubble_rect, 10.0, 10.0)
@@ -819,7 +939,75 @@ class PetOverlay(QWidget):
         )
         painter.restore()
 
-    # --- Обработка событий мыши и контекстного меню ---
+    # --- Физика маятника (~60 FPS) и обработка событий мыши ---
+
+    def _on_physics_tick(self) -> None:
+        """
+        Шаг физики затухающего пружинного маятника (~60 FPS):
+        - Во время перетаскивания плавно притягивает точку захвата (макушку) к курсору;
+        - Горизонтальная скорость/ускорение курсора раскачивает персонажа с инерцией;
+        - После остановки или отпускания персонаж плавно возвращается в вертикаль.
+        """
+        now = time.monotonic()
+        dt = max(0.004, min(0.05, now - self._last_physics_time))
+        self._last_physics_time = now
+
+        if self._dragging and self._drag_moved:
+            # Плавное притягивание макушки (pivot) к текущему курсору
+            pivot = self.pet_grab_pivot()
+            target_x = self._last_cursor_global.x() - pivot.x()
+            target_y = self._last_cursor_global.y() - pivot.y()
+            lerp = 1.0 - math.exp(-22.0 * dt)
+            new_x = self.x() + (target_x - self.x()) * lerp
+            new_y = self.y() + (target_y - self.y()) * lerp
+            new_pt = QPoint(int(round(new_x)), int(round(new_y)))
+            if new_pt != self.pos():
+                self.move(new_pt)
+                self.position_changed.emit(new_pt)
+
+            # Если курсор перестал двигаться, плавно гасим измеренную скорость
+            if now - self._last_cursor_time > 0.045:
+                self._cursor_vx *= math.exp(-18.0 * dt)
+                self._cursor_vy *= math.exp(-18.0 * dt)
+
+            # Вычисляем горизонтальное ускорение курсора для живой инерции маятника
+            ax = (self._cursor_vx - self._prev_cursor_vx) / dt
+            self._prev_cursor_vx = self._cursor_vx
+
+            # Целевой наклон от скорости + импульс от резкого ускорения
+            target_angle = max(-38.0, min(38.0, self._cursor_vx * 0.022))
+            spring_k = 130.0
+            damping_c = 11.5
+            accel_impulse = max(-420.0, min(420.0, ax * 0.015))
+            angular_acc = (
+                spring_k * (target_angle - self._pendulum_angle)
+                - damping_c * self._pendulum_angular_vel
+                + accel_impulse
+            )
+        else:
+            # Свободное затухающее качание после отпускания
+            spring_k = 160.0
+            damping_c = 10.5
+            angular_acc = (
+                -spring_k * self._pendulum_angle
+                - damping_c * self._pendulum_angular_vel
+            )
+
+        self._pendulum_angular_vel += angular_acc * dt
+        self._pendulum_angle += self._pendulum_angular_vel * dt
+        self._pendulum_angle = max(-48.0, min(48.0, self._pendulum_angle))
+
+        self.update()
+
+        if (
+            not self._dragging
+            and abs(self._pendulum_angle) < 0.12
+            and abs(self._pendulum_angular_vel) < 0.25
+        ):
+            self._pendulum_angle = 0.0
+            self._pendulum_angular_vel = 0.0
+            self._physics_timer.stop()
+            self.update()
 
     def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802
         pos = event.position()
@@ -835,10 +1023,17 @@ class PetOverlay(QWidget):
                 return
 
             # Начинаем потенциальное перетаскивание или клик по персонажу
+            self._emotion_reset_timer.stop()
             self._dragging = True
             self._drag_moved = False
             self._press_global_pos = event.globalPosition().toPoint()
             self._press_window_pos = self.pos()
+            self._last_cursor_global = event.globalPosition()
+            self._last_cursor_time = time.monotonic()
+            self._cursor_vx = 0.0
+            self._cursor_vy = 0.0
+            self._prev_cursor_vx = 0.0
+            self._last_release_speed = 0.0
             self._emotion_before_drag = self._emotion
             self.setCursor(QCursor(Qt.CursorShape.ClosedHandCursor))
             event.accept()
@@ -853,18 +1048,33 @@ class PetOverlay(QWidget):
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:  # noqa: N802
         if self._dragging:
-            current_global = event.globalPosition().toPoint()
-            delta = current_global - self._press_global_pos
+            now = time.monotonic()
+            current_global = event.globalPosition()
+            delta_from_press = current_global.toPoint() - self._press_global_pos
 
-            if not self._drag_moved and delta.manhattanLength() >= QApplication.startDragDistance():
+            if (
+                not self._drag_moved
+                and delta_from_press.manhattanLength() >= QApplication.startDragDistance()
+            ):
                 self._drag_moved = True
-                # При перетаскивании меняем эмоцию на удивление/недовольство
-                self.set_emotion(EMOTION_DRAG)
+                self._emotion_reset_timer.stop()
+                self.set_emotion(EMOTION_DRAG, auto_reset_ms=0)
+                self._last_physics_time = now
+                if not self._physics_timer.isActive():
+                    self._physics_timer.start()
 
             if self._drag_moved:
-                new_pos = self._press_window_pos + delta
-                self.move(new_pos)
-                self.position_changed.emit(new_pos)
+                dt = max(0.004, now - self._last_cursor_time)
+                dx = current_global.x() - self._last_cursor_global.x()
+                dy = current_global.y() - self._last_cursor_global.y()
+                inst_vx = dx / dt
+                inst_vy = dy / dt
+                # Лёгкое сглаживание скорости курсора, чтобы отфильтровать дребезг мыши
+                self._cursor_vx = self._cursor_vx * 0.55 + inst_vx * 0.45
+                self._cursor_vy = self._cursor_vy * 0.55 + inst_vy * 0.45
+                self._last_release_speed = math.hypot(self._cursor_vx, self._cursor_vy)
+                self._last_cursor_global = current_global
+                self._last_cursor_time = now
             event.accept()
             return
 
@@ -878,7 +1088,7 @@ class PetOverlay(QWidget):
         elif self.pet_visual_rect().contains(pos):
             self.setCursor(QCursor(Qt.CursorShape.OpenHandCursor))
             self.setToolTip(
-                "ЛКМ — открыть чат | Перетаскивание — переместить | ПКМ — меню"
+                "ЛКМ — пузырь раздумий | Перетаскивание — маятник за макушку | ПКМ — меню"
             )
         else:
             self.unsetCursor()
@@ -892,16 +1102,35 @@ class PetOverlay(QWidget):
             self.setCursor(QCursor(Qt.CursorShape.OpenHandCursor))
 
             if self._drag_moved:
-                # Возвращаем прежнюю эмоцию и сохраняем новые координаты
-                self.set_emotion(self._emotion_before_drag)
+                # Проверяем, был ли это резкий бросок (скорость выше порога)
+                recent_move = (time.monotonic() - self._last_cursor_time) < 0.12
+                throw_speed = self._last_release_speed if recent_move else 0.0
+
                 self.config.character["pos_x"] = self.x()
                 self.config.character["pos_y"] = self.y()
                 self.config.save()
 
-                if bool(self.config.persona.get("grumpy_mode", False)):
-                    self.show_grumble("Эй, аккуратнее таскай меня!")
+                if throw_speed >= self.THROW_SPEED_THRESHOLD:
+                    # Импульс раскачивания + эмоция ANGRY на 2 секунды, затем IDLE
+                    direction = 1.0 if self._cursor_vx >= 0 else -1.0
+                    self._pendulum_angular_vel += direction * min(280.0, throw_speed * 0.14)
+                    self.set_emotion(EMOTION_ANGRY, auto_reset_ms=self.EMOTION_RESET_MS)
+                    self.show_grumble("Эй! Не кидайся мной!", duration_ms=2000)
+                else:
+                    restored = (
+                        EMOTION_THINKING
+                        if self._emotion_before_drag == EMOTION_THINKING
+                        else EMOTION_IDLE
+                    )
+                    self.set_emotion(restored, auto_reset_ms=0)
+                    if bool(self.config.persona.get("grumpy_mode", False)):
+                        self.show_grumble("Эй, аккуратнее таскай меня!")
+
+                if not self._physics_timer.isActive():
+                    self._last_physics_time = time.monotonic()
+                    self._physics_timer.start()
             else:
-                # Это был обычный клик по персонажу — открываем/скрываем чат
+                # Обычный клик по персонажу — открываем/скрываем пузырь раздумий
                 self.clicked.emit()
 
             event.accept()
