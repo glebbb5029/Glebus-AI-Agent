@@ -60,7 +60,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
             EMOTION_HAPPY: "",
             EMOTION_ANGRY: "",
         },
-        "size": 132,
+        "size": 160,
         # Последняя сохранённая позиция оверлея на рабочем столе (None — вычислить автоматически)
         "pos_x": None,
         "pos_y": None,

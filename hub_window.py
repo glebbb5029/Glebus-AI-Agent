@@ -17,8 +17,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from PyQt6.QtCore import QRectF, Qt, pyqtSignal
-from PyQt6.QtGui import QCloseEvent, QMovie, QPainter, QPixmap
+from PyQt6.QtCore import QRectF, QSize, Qt, pyqtSignal
+from PyQt6.QtGui import QCloseEvent, QColor, QMovie, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -49,6 +49,9 @@ except ImportError:  # pragma: no cover
 
 from config import CONFIGURABLE_EMOTIONS, ConfigManager
 from overlay import create_app_icon, draw_default_mascot
+
+# Базовый размер персонажа (1.0x) — совпадает с PetOverlay.BASE_PET_SIZE
+BASE_PET_SIZE = 160
 
 
 class EmotionPreviewWidget(QLabel):
@@ -128,6 +131,123 @@ class EmotionPreviewWidget(QLabel):
         )
         painter.end()
         self.setPixmap(pix)
+
+
+class CharacterSizePreview(QWidget):
+    """
+    Живой предпросмотр персонажа в реальном размере (1:1).
+
+    Показывает, какого размера персонаж будет на рабочем столе, пока пользователь
+    перетаскивает ползунок «Размер персонажа».
+    """
+
+    def __init__(self, config: ConfigManager, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.config = config
+        self._size = BASE_PET_SIZE
+        self._movie: QMovie | None = None
+        self._pixmap: QPixmap | None = None
+        self._svg_renderer: Any = None
+        self.set_size(self._size)
+
+    def set_size(self, px: int) -> None:
+        """Меняет реальный размер предпросмотра и перезагружает графику."""
+        self._size = max(40, int(px))
+        self.setFixedSize(self._size + 28, self._size + 28)
+        self._reload_media()
+        self.update()
+
+    def _reload_media(self) -> None:
+        if self._movie is not None:
+            self._movie.stop()
+            self._movie.deleteLater()
+            self._movie = None
+        self._pixmap = None
+        self._svg_renderer = None
+
+        path_str = self.config.get_emotion_image("idle")
+        path = Path(path_str) if path_str else None
+        if path is None or not path.is_file():
+            return
+
+        suffix = path.suffix.lower()
+        if suffix == ".gif":
+            movie = QMovie(str(path))
+            if movie.isValid():
+                movie.setScaledSize(QSize(self._size, self._size))
+                movie.frameChanged.connect(lambda _frame: self.update())
+                self._movie = movie
+                movie.start()
+        elif suffix == ".svg" and QSvgRenderer is not None:
+            renderer = QSvgRenderer(str(path))
+            if renderer.isValid():
+                self._svg_renderer = renderer
+        else:
+            pix = QPixmap(str(path))
+            if not pix.isNull():
+                self._pixmap = pix
+
+    def paintEvent(self, event: Any) -> None:  # noqa: N802
+        del event
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+
+        frame = QRectF(0.5, 0.5, self.width() - 1, self.height() - 1)
+        painter.setPen(QPen(QColor("#2A354D"), 1, Qt.PenStyle.DashLine))
+        painter.setBrush(QColor("#0D1320"))
+        painter.drawRoundedRect(frame, 12, 12)
+
+        target = QRectF(14, 14, self._size, self._size)
+
+        if self._movie is not None:
+            current = self._movie.currentPixmap()
+            if not current.isNull():
+                self._draw_pixmap(painter, current, target)
+        elif self._svg_renderer is not None:
+            self._draw_svg(painter, target)
+        elif self._pixmap is not None:
+            self._draw_pixmap(painter, self._pixmap, target)
+        else:
+            draw_default_mascot(
+                painter,
+                target,
+                emotion="idle",
+                phase=0.0,
+                is_blinking=False,
+            )
+
+        painter.end()
+
+    def _draw_pixmap(self, painter: QPainter, pixmap: QPixmap, target: QRectF) -> None:
+        scaled = pixmap.scaled(
+            int(target.width()),
+            int(target.height()),
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+        x = target.left() + (target.width() - scaled.width()) / 2.0
+        y = target.top() + (target.height() - scaled.height()) / 2.0
+        painter.drawPixmap(int(x), int(y), scaled)
+
+    def _draw_svg(self, painter: QPainter, target: QRectF) -> None:
+        default_size = self._svg_renderer.defaultSize()
+        if default_size.isEmpty():
+            self._svg_renderer.render(painter, target)
+            return
+        scale = min(
+            target.width() / default_size.width(),
+            target.height() / default_size.height(),
+        )
+        draw_w = default_size.width() * scale
+        draw_h = default_size.height() * scale
+        centered = QRectF(
+            target.left() + (target.width() - draw_w) / 2.0,
+            target.top() + (target.height() - draw_h) / 2.0,
+            draw_w,
+            draw_h,
+        )
+        self._svg_renderer.render(painter, centered)
 
 
 class HubWindow(QMainWindow):
@@ -506,13 +626,37 @@ class HubWindow(QMainWindow):
         size_row.setSpacing(10)
         size_row.addWidget(QLabel("Размер персонажа на экране:"))
         self._size_slider = QSlider(Qt.Orientation.Horizontal)
-        self._size_slider.setRange(88, 220)
+        self._size_slider.setRange(80, 350)
+        self._size_slider.setSingleStep(5)
+        self._size_slider.setPageStep(20)
         self._size_slider.valueChanged.connect(self._on_size_changed)
-        self._size_value_lbl = QLabel("132 px")
-        self._size_value_lbl.setFixedWidth(52)
+        self._size_value_lbl = QLabel("1.0x")
+        self._size_value_lbl.setFixedWidth(64)
+        self._size_value_lbl.setAlignment(
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        )
+        self._size_value_lbl.setStyleSheet("font-weight: 600; background: transparent;")
         size_row.addWidget(self._size_slider, stretch=1)
         size_row.addWidget(self._size_value_lbl)
         layout.addLayout(size_row)
+
+        # Живой предпросмотр реального размера персонажа (1:1)
+        preview_row = QHBoxLayout()
+        preview_row.setSpacing(12)
+        self._size_preview = CharacterSizePreview(self.config)
+        preview_row.addWidget(
+            self._size_preview, alignment=Qt.AlignmentFlag.AlignTop
+        )
+        preview_hint = QLabel(
+            "Предпросмотр в реальном размере (1:1).\n"
+            "1.0x — базовый размер 160 px, 1.5x — 240 px, 2.0x — 320 px."
+        )
+        preview_hint.setWordWrap(True)
+        preview_hint.setStyleSheet(
+            "color: #94A3B8; font-size: 12px; background: transparent;"
+        )
+        preview_row.addWidget(preview_hint, stretch=1)
+        layout.addLayout(preview_row)
 
         return group
 
@@ -601,9 +745,9 @@ class HubWindow(QMainWindow):
                 img_path = self.config.get_emotion_image(emotion_key)
                 self._refresh_emotion_row(emotion_key, img_path)
 
-            pet_size = int(self.config.character.get("size", 132) or 132)
+            pet_size = int(self.config.character.get("size", BASE_PET_SIZE) or BASE_PET_SIZE)
             self._size_slider.setValue(pet_size)
-            self._size_value_lbl.setText(f"{pet_size} px")
+            self._update_size_labels(pet_size)
 
             self._system_prompt_edit.setPlainText(
                 str(self.config.persona.get("system_prompt", ""))
@@ -709,12 +853,19 @@ class HubWindow(QMainWindow):
         self.settings_changed.emit()
 
     def _on_size_changed(self, value: int) -> None:
-        self._size_value_lbl.setText(f"{value} px")
+        self._update_size_labels(value)
         if self._loading_ui:
             return
         self.config.character["size"] = value
         self.config.save()
         self.settings_changed.emit()
+
+    def _update_size_labels(self, value: int) -> None:
+        """Показывает размер в кратности (1.0x, 1.5x) и обновляет живой предпросмотр."""
+        multiplier = value / float(BASE_PET_SIZE)
+        self._size_value_lbl.setText(f"{multiplier:.1f}x")
+        self._size_value_lbl.setToolTip(f"{value} px")
+        self._size_preview.set_size(value)
 
     def _on_persona_changed(self, *_args: Any) -> None:
         if self._loading_ui:
