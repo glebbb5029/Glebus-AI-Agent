@@ -82,6 +82,7 @@ class DesktopAIPetApp(QObject):
         # Изменения в Хабе моментально применяются к оверлею и окну чата
         self.hub.settings_changed.connect(self._on_settings_changed)
         self.hub.launch_pet_requested.connect(self.launch_pet_to_desktop)
+        self.hub.hide_all_pets_requested.connect(self.hide_all_desktop_agents)
         self.hub.exit_requested.connect(self.quit_app)
 
         # Взаимодействие с персонажем на рабочем столе
@@ -136,6 +137,13 @@ class DesktopAIPetApp(QObject):
         self.hub.showNormal()
         self.hub.raise_()
         self.hub.activateWindow()
+
+    def hide_all_desktop_agents(self) -> None:
+        """Убирает всех присутствующих на рабочем столе агентов и пузыри раздумий."""
+        self.chat.stop_background_tasks()
+        self.chat.hide()
+        self.overlay.hide()
+        self.hub.set_tray_active(False)
 
     def toggle_overlay(self) -> None:
         if self.overlay.isVisible():
