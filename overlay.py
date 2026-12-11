@@ -46,6 +46,7 @@ try:
 except ImportError:  # pragma: no cover - запасной вариант для минимальных сборок Qt
     QSvgRenderer = None  # type: ignore[assignment]
 
+from bg_removal import MODE_NONE, BackgroundSettings, apply_to_pixmap
 from config import (
     ConfigManager,
     EMOTION_ANGRY,
@@ -402,6 +403,8 @@ class PetOverlay(QWidget):
         self._scaled_cache_key: tuple[int, int, float] | None = None
         self._movie: QMovie | None = None
         self._svg_renderer: Any = None
+        # Кэш кадров GIF с уже удалённым фоном (ключ — cacheKey исходного кадра)
+        self._bg_cache: dict[int, QPixmap] = {}
 
         # Состояние перетаскивания мышью и физика пружинного маятника (~60 FPS)
         self._dragging: bool = False
@@ -476,6 +479,9 @@ class PetOverlay(QWidget):
 
         self._apply_window_size()
         self._clamp_to_screen()
+
+        # Настройки фона могли измениться — сбрасываем кэш кадров
+        self._bg_cache.clear()
 
         # Перезагружаем графику для текущей эмоции
         self._load_media_for_emotion(self._emotion)
@@ -650,6 +656,7 @@ class PetOverlay(QWidget):
         self._scaled_pixmap_cache = None
         self._scaled_cache_key = None
         self._svg_renderer = None
+        self._bg_cache.clear()
 
     def _load_media_for_emotion(self, emotion: str) -> bool:
         """
@@ -692,8 +699,33 @@ class PetOverlay(QWidget):
         if pixmap.isNull():
             return False
         self._clear_media()
-        self._original_pixmap = pixmap
+        self._original_pixmap = self._apply_background(pixmap)
         return True
+
+    def _apply_background(self, pixmap: QPixmap) -> QPixmap:
+        """
+        Удаляет фон у кадра согласно настройкам из Хаба.
+
+        Результат кэшируется по cacheKey кадра, чтобы анимация GIF не
+        пересчитывала заливку на каждом кадре повторно.
+        """
+        if pixmap.isNull():
+            return pixmap
+
+        settings = BackgroundSettings.from_config(self.config.background)
+        if settings.mode == MODE_NONE:
+            return pixmap
+
+        cache_key = pixmap.cacheKey()
+        cached = self._bg_cache.get(cache_key)
+        if cached is not None:
+            return cached
+
+        processed = apply_to_pixmap(pixmap, settings)
+        if len(self._bg_cache) > 120:
+            self._bg_cache.clear()
+        self._bg_cache[cache_key] = processed
+        return processed
 
     # --- Живые реакции на буфер обмена (лампочка на 5 секунд) ---
 
@@ -816,7 +848,9 @@ class PetOverlay(QWidget):
         if self._movie is not None:
             frame = self._movie.currentPixmap()
             if not frame.isNull():
-                self._draw_scaled_pixmap(painter, frame, pet_rect, use_cache=False)
+                self._draw_scaled_pixmap(
+                    painter, self._apply_background(frame), pet_rect, use_cache=False
+                )
         elif self._svg_renderer is not None:
             self._draw_svg(painter, pet_rect)
         elif self._original_pixmap is not None:
