@@ -81,20 +81,37 @@ let hitboxCache = new Map();
 
 const FALLBACK_TOP_RATIO = 0.09;
 
+// Пока WebView меняет размер и измеряет спрайт, оставляем только последнее обновление.
+let refreshing = false;
+let refreshPending = false;
+async function queueConfigRefresh() {
+  refreshPending = true;
+  if (refreshing) return;
+  refreshing = true;
+  try {
+    while (refreshPending) {
+      refreshPending = false;
+      try {
+        imageCache.clear();
+        hitboxCache.clear();
+        reportedTop = -1;
+        await refreshConfig();
+        if (!refreshPending) await setEmotion(currentEmotion, 0);
+      } catch (error) {
+        console.error("Не удалось обновить окно персонажа", error);
+      }
+    }
+  } finally {
+    refreshing = false;
+  }
+}
+
 async function init() {
   await refreshConfig();
   bindDrag();
   bindBulb();
 
-  await listen("config-changed", async () => {
-    imageCache.clear();
-    hitboxCache.clear();
-    reportedTop = -1;
-    lastReportedHitboxKey = "";
-    await refreshFloor();
-    await refreshConfig();
-    await setEmotion(currentEmotion, 0);
-  });
+  await listen("config-changed", queueConfigRefresh);
 
   await listen("emotion-changed", (event) => {
     const { emotion, autoResetMs } = event.payload || {};
@@ -222,7 +239,7 @@ function applyMetrics(m) {
   // Размер окна изменился — хитбокс и регион в Rust нужно переслать (watcher подхватит на следующем тике).
   lastReportedHitboxKey = "";
   lastRegionKey = "";
-  reportHitboxToRust();
+  // reportSpriteMetrics отправит регион после замера, уже с новым масштабом.
 }
 
 async function getEmotionImage(emotion) {
@@ -331,7 +348,7 @@ async function reportSpriteMetrics(emotion = currentEmotion) {
     reportedTop = offset;
     try { await invoke("set_sprite_metrics", { offsetY: offset, instanceId: INSTANCE_ID }); } catch {}
   }
-  reportHitboxToRust();
+  reportHitboxToRust(true);
 }
 
 let lastReportedHitboxKey = "";

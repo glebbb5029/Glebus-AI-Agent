@@ -1590,8 +1590,8 @@ fn apply_geometry_for(app: &AppHandle, instance_id: &str) -> Result<OverlayMetri
             sync_data = st.hwnd.map(|h| (h, st.win_x, st.win_y, st.hitbox, st.held));
         }
         if let Some((hwnd, wx, wy, hb, held_flag)) = sync_data {
-            install_hit_test_subclass(hwnd, true);
-            sync_hitbox_family(hwnd, wx, wy, hb, held_flag);
+            install_hit_test_subclass(hwnd);
+            sync_hitbox_registry(hwnd, wx, wy, hb, held_flag);
         }
     }
     let _ = position_chat_for(app, instance_id);
@@ -1703,9 +1703,7 @@ fn set_hitbox_metrics(
         st.hwnd.map(|h| (h, st.win_x, st.win_y, st.hitbox, st.held))
     };
     if let Some((hwnd, wx, wy, hb, held_flag)) = sync_data {
-        // Без перебора детей: известные дети уже в family_children (watcher/геометрия их нашли).
-        install_hit_test_subclass(hwnd, false);
-        sync_hitbox_family(hwnd, wx, wy, hb, held_flag);
+        sync_hitbox_registry(hwnd, wx, wy, hb, held_flag);
     }
     Ok(())
 }
@@ -1736,27 +1734,6 @@ fn set_hitbox_metrics(
 fn hitbox_registry() -> &'static std::sync::Mutex<std::collections::HashMap<isize, (i32, i32, Option<(i32, i32, i32, i32)>, bool)>> {
     static REGISTRY: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<isize, (i32, i32, Option<(i32, i32, i32, i32)>, bool)>>> = std::sync::OnceLock::new();
     REGISTRY.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
-}
-
-#[cfg(windows)]
-fn prev_procs() -> &'static std::sync::Mutex<std::collections::HashMap<isize, isize>> {
-    static PREV: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<isize, isize>>> = std::sync::OnceLock::new();
-    PREV.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
-}
-
-#[cfg(windows)]
-fn installed_hwnds() -> &'static std::sync::Mutex<std::collections::HashSet<isize>> {
-    static INSTALLED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<isize>>> = std::sync::OnceLock::new();
-    INSTALLED.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
-}
-
-/// Родительское окно -> дочерние (WebView2-виджеты). Нужно, чтобы (1) ставить сабкласс и
-/// WS_EX_TRANSPARENT именно на детей, (2) чистить реестры по всей семье при остановке:
-/// после Destroyed дети уже не перебрать, а HWND может достаться новому окну.
-#[cfg(windows)]
-fn family_children() -> &'static std::sync::Mutex<std::collections::HashMap<isize, Vec<isize>>> {
-    static FAMILY: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<isize, Vec<isize>>>> = std::sync::OnceLock::new();
-    FAMILY.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
 }
 
 #[cfg(windows)]
@@ -1803,100 +1780,31 @@ fn sync_hitbox_registry(hwnd: isize, win_x: i32, win_y: i32, hitbox: Option<(i32
 #[cfg(not(windows))]
 fn sync_hitbox_registry(_hwnd: isize, _win_x: i32, _win_y: i32, _hitbox: Option<(i32, i32, i32, i32)>, _held: bool) {}
 
-/// Синхронизирует реестр хитбокса на родителя и всех известных детей (WebView2-виджеты).
-/// Дети, найденные перебором, запоминаются в family_children для последующих синхов-без-перебора.
+// Comctl32 хранит цепочку процедур, в том числе при пересоздании окон WebView2.
+// Все дети читают метрики родителя; повторная установка с тем же ID идемпотентна.
 #[cfg(windows)]
-fn sync_hitbox_family(parent: isize, win_x: i32, win_y: i32, hitbox: Option<(i32, i32, i32, i32)>, held: bool) {
-    sync_hitbox_registry(parent, win_x, win_y, hitbox, held);
-    let children: Vec<isize> = family_children()
-        .lock()
-        .ok()
-        .and_then(|map| map.get(&parent).cloned())
-        .unwrap_or_default();
-    for child in children {
-        if child != parent {
-            sync_hitbox_registry(child, win_x, win_y, hitbox, held);
-        }
-    }
-}
-
-#[cfg(not(windows))]
-fn sync_hitbox_family(_parent: isize, _win_x: i32, _win_y: i32, _hitbox: Option<(i32, i32, i32, i32)>, _held: bool) {}
-
-#[cfg(windows)]
-fn subclass_one(hwnd: isize) {
-    use std::ffi::c_void;
+fn install_hit_test_subclass(parent: isize) {
     use windows::Win32::Foundation::HWND;
-    use windows::Win32::UI::WindowsAndMessaging::{SetWindowLongPtrW, GWLP_WNDPROC};
-
-    if hwnd == 0 {
-        return;
-    }
-    {
-        let Ok(mut set) = installed_hwnds().lock() else { return };
-        if !set.insert(hwnd) {
-            return;
-        }
-    }
-    let hwnd_handle = HWND(hwnd as *mut c_void);
-    let prev = unsafe { SetWindowLongPtrW(hwnd_handle, GWLP_WNDPROC, hit_test_wndproc as *const () as isize) };
-    if let Ok(mut map) = prev_procs().lock() {
-        map.insert(hwnd, prev);
-    }
-}
-
-/// Ставит сабкласс на родителя и (если enumerate_children) на всех текущих детей.
-/// enumerate=true — в моменты создания/геометрии окна; в hot-path (каждый set_hitbox_metrics
-/// в драге) перебор детей не нужен: известные дети уже в family_children.
-#[cfg(windows)]
-fn install_hit_test_subclass(hwnd: isize, enumerate_children: bool) {
-    if hwnd == 0 {
-        return;
-    }
-    subclass_one(hwnd);
-    if enumerate_children {
-        let children = enum_child_hwnds(hwnd);
-        if !children.is_empty() {
-            if let Ok(mut map) = family_children().lock() {
-                map.insert(hwnd, children.clone());
-            }
-            for child in children {
-                subclass_one(child);
+    use windows::Win32::System::Threading::GetCurrentThreadId;
+    use windows::Win32::UI::{Shell::SetWindowSubclass, WindowsAndMessaging::GetWindowThreadProcessId};
+    if parent == 0 { return; }
+    for target in std::iter::once(parent).chain(enum_child_hwnds(parent)) {
+        let hwnd = HWND(target as *mut std::ffi::c_void);
+        unsafe {
+            // Нельзя ставить сабкласс на чужой поток (включая дочерние окна Chromium).
+            if GetWindowThreadProcessId(hwnd, None) == GetCurrentThreadId() {
+                let _ = SetWindowSubclass(hwnd, Some(hit_test_wndproc), 1, parent as usize);
             }
         }
     }
 }
 
 #[cfg(not(windows))]
-fn install_hit_test_subclass(_hwnd: isize, _enumerate_children: bool) {}
+fn install_hit_test_subclass(_parent: isize) {}
 
 #[cfg(windows)]
 fn cleanup_hit_test_subclass(hwnd: isize) {
-    if hwnd == 0 {
-        return;
-    }
-    // Сначала чистим по сохранённому списку семьи (после Destroyed перебрать уже нечего),
-    // затем пробуем перебрать живых детей на случай, если список устарел.
-    let mut targets: Vec<isize> = vec![hwnd];
-    if let Ok(mut map) = family_children().lock() {
-        if let Some(children) = map.remove(&hwnd) {
-            targets.extend(children);
-        }
-    }
-    targets.extend(enum_child_hwnds(hwnd));
-    targets.sort_unstable();
-    targets.dedup();
-    for target in targets {
-        if let Ok(mut set) = installed_hwnds().lock() {
-            set.remove(&target);
-        }
-        if let Ok(mut map) = prev_procs().lock() {
-            map.remove(&target);
-        }
-        if let Ok(mut map) = hitbox_registry().lock() {
-            map.remove(&target);
-        }
-    }
+    if let Ok(mut map) = hitbox_registry().lock() { map.remove(&hwnd); }
 }
 
 #[cfg(not(windows))]
@@ -1908,12 +1816,16 @@ unsafe extern "system" fn hit_test_wndproc(
     msg: u32,
     wparam: windows::Win32::Foundation::WPARAM,
     lparam: windows::Win32::Foundation::LPARAM,
+    id: usize,
+    parent: usize,
 ) -> windows::Win32::Foundation::LRESULT {
     use windows::Win32::Foundation::LRESULT;
-    use windows::Win32::UI::WindowsAndMessaging::{CallWindowProcW, DefWindowProcW, WM_NCHITTEST};
-
-    if msg == WM_NCHITTEST {
-        let key = hwnd.0 as isize;
+    use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass};
+    use windows::Win32::UI::WindowsAndMessaging::{WM_NCDESTROY, WM_NCHITTEST};
+    if msg == WM_NCDESTROY {
+        let _ = RemoveWindowSubclass(hwnd, Some(hit_test_wndproc), id);
+    } else if msg == WM_NCHITTEST {
+        let key = parent as isize;
         let entry = hitbox_registry()
             .lock()
             .ok()
@@ -1923,14 +1835,13 @@ unsafe extern "system" fn hit_test_wndproc(
                 // WM_NCHITTEST: lParam — экранные координаты, упакованные в 16-битные знаковые поля.
                 let sx = ((lparam.0 & 0xFFFF) as u16) as i16 as i32;
                 let sy = (((lparam.0 >> 16) & 0xFFFF) as u16) as i16 as i32;
-                // Живой GetWindowRect этого окна (процедура исполняется в потоке владельца окна):
-                // закэшированные win_x/win_y от JS отставали в драге и для детей вообще не годились.
-                // Для WebView2-ребёнка, заполняющего клиент, его левый верх совпадает с родителем.
+                // Координаты хитбокса отсчитываются от родителя, а не от WebView2.
+                let origin = windows::Win32::Foundation::HWND(parent as *mut std::ffi::c_void);
                 let (ox, oy) = {
                     use windows::Win32::Foundation::RECT;
                     use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
                     let mut rect = RECT::default();
-                    if unsafe { GetWindowRect(hwnd, &mut rect) }.is_ok() {
+                    if unsafe { GetWindowRect(origin, &mut rect) }.is_ok() {
                         (rect.left, rect.top)
                     } else {
                         (win_x, win_y)
@@ -1945,23 +1856,7 @@ unsafe extern "system" fn hit_test_wndproc(
         }
     }
 
-    let key = hwnd.0 as isize;
-    let prev = prev_procs()
-        .lock()
-        .ok()
-        .and_then(|map| map.get(&key).copied());
-    match prev {
-        Some(p) if p != 0 => {
-            let proc_fn: unsafe extern "system" fn(
-                windows::Win32::Foundation::HWND,
-                u32,
-                windows::Win32::Foundation::WPARAM,
-                windows::Win32::Foundation::LPARAM,
-            ) -> LRESULT = std::mem::transmute(p);
-            CallWindowProcW(Some(proc_fn), hwnd, msg, wparam, lparam)
-        }
-        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
-    }
+    DefSubclassProc(hwnd, msg, wparam, lparam)
 }
 
 // ---------------------------------------------------------------------------
@@ -1983,7 +1878,7 @@ fn start_hit_test_watcher(app: AppHandle) {
         use windows::Win32::Foundation::RECT;
         use windows::Win32::UI::WindowsAndMessaging::{
             GetCursorPos, GetWindowLongPtrW, GetWindowRect, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE,
-            SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WS_EX_TRANSPARENT,
+            SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WS_EX_TRANSPARENT,
         };
 
         // Ключ — HWND родителя (isize), без клонирования String-ключей инстансов на каждый тик.
@@ -2038,12 +1933,6 @@ fn start_hit_test_watcher(app: AppHandle) {
                 // принимает клики — это и была причина «мёртвой зоны» вокруг персонажа.
                 let mut targets: Vec<isize> = vec![parent_isize];
                 targets.extend(enum_child_hwnds(parent_isize));
-                // Заодно запоминаем детей: сабкласс WM_NCHITTEST на них при следующем install.
-                if targets.len() > 1 {
-                    if let Ok(mut map) = family_children().lock() {
-                        map.insert(parent_isize, targets[1..].to_vec());
-                    }
-                }
                 for target in targets {
                     let hwnd = HWND(target as *mut c_void);
                     unsafe {
@@ -2059,7 +1948,7 @@ fn start_hit_test_watcher(app: AppHandle) {
                                 0,
                                 0,
                                 0,
-                                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER | SWP_FRAMECHANGED,
                             );
                         }
                     }
@@ -2120,7 +2009,9 @@ fn apply_window_region(hwnd_isize: isize, rects: &[(i32, i32, i32, i32)]) {
             combined = merged;
         }
         // SetWindowRgn забирает владение регионом при успехе (bRedraw=true перерисовывает окно).
-        let _ = SetWindowRgn(hwnd, Some(combined), true);
+        if SetWindowRgn(hwnd, Some(combined), true) == 0 {
+            let _ = windows::Win32::Graphics::Gdi::DeleteObject(combined.into());
+        }
     }
 }
 
@@ -2242,7 +2133,7 @@ fn ensure_instance_windows(app: &AppHandle, instance_id: &str) -> Result<(Webvie
         if let Ok(mut map) = app.state::<AppState>().instances.lock() {
             map.entry(instance_id.to_string()).or_default().hwnd = Some(overlay_hwnd_isize);
         }
-        install_hit_test_subclass(overlay_hwnd_isize, true);
+        install_hit_test_subclass(overlay_hwnd_isize);
     }
     // Следим за движением оверлея этого инстанса, чтобы чат ехал следом; при уничтожении окна
     // чистим статичный реестр сабкласса (HWND может быть переиспользован следующим окном).
@@ -2286,18 +2177,7 @@ fn launch_instance_impl(app: &AppHandle, agent_id: &str, hide_hub: bool) -> Resu
 
 fn stop_instance_impl(app: &AppHandle, instance_id: &str) -> Result<(), String> {
     let instance_id = sanitize_plain_id(instance_id).ok_or_else(|| "Некорректный id инстанса".to_string())?;
-    // Реестры хит-теста чистим ДО close: потом детей не перебрать, а значения HWND
-    // Windows отдаст следующим окнам, и «установленный» сабкласс будет ложным.
-    #[cfg(windows)]
-    {
-        let hwnd_known = app
-            .try_state::<AppState>()
-            .and_then(|state| state.instances.lock().ok().and_then(|m| m.get(&instance_id).and_then(|s| s.hwnd)))
-            .unwrap_or(0);
-        if hwnd_known != 0 {
-            cleanup_hit_test_subclass(hwnd_known);
-        }
-    }
+    // Метрики удаляются в Destroyed; сабкласс снимается при WM_NCDESTROY.
     if let Some(state) = app.try_state::<AppState>() {
         if let Ok(mut map) = state.instances.lock() { map.remove(&instance_id); }
     }
@@ -2574,6 +2454,17 @@ pub fn run() {
             delete_chat
         ])
         .setup(|app| {
+            // При panic=abort сохраняем только версию, время и место сбоя, без данных чата.
+            let crash_log = app_data_dir(app.handle()).join("last-panic.log");
+            let previous = std::panic::take_hook();
+            std::panic::set_hook(Box::new(move |info| {
+                if let Some(loc) = info.location() {
+                    let file = std::path::Path::new(loc.file()).file_name().unwrap_or_default();
+                    let _ = std::fs::write(&crash_log, format!("{} {:?} {:?}:{}:{}\n",
+                        env!("CARGO_PKG_VERSION"), std::time::SystemTime::now(), file, loc.line(), loc.column()));
+                }
+                previous(info);
+            }));
             create_tray(app.handle())?;
 
             let state = app.state::<AppState>();

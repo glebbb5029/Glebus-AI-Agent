@@ -450,8 +450,15 @@ async function renameEmotion(id, value) {
 function renderSizePreview() {
   const size = clamp(Number(UI.sizeSlider.value) || 160, 80, 350);
   UI.sizeValue.textContent = `${size} px`;
-  UI.sizePreviewHost.innerHTML = "";
   const data = images[activeEmotion]?.processed;
+  // При движении ползунка не пересоздаём и не декодируем один и тот же растр.
+  const existing = UI.sizePreviewHost.firstElementChild;
+  if (data && existing?.tagName === "IMG" && existing.getAttribute("src") === data) {
+    existing.alt = activeEmotion;
+    existing.style.width = existing.style.height = `${size}px`;
+    return;
+  }
+  UI.sizePreviewHost.innerHTML = "";
   if (data) {
     const img = document.createElement("img");
     img.src = data;
@@ -540,8 +547,7 @@ async function commitHitbox(box, { applyAll } = {}) {
   syncHitboxSliders(normalized);
   if (UI.hitboxState) UI.hitboxState.textContent = applyAll ? "для всех эмоций" : normalized ? "обрезан" : "авто";
   drawHitboxFrame();
-  await saveConfig(true);
-  await emitTo(`ov-${editingAgentId}`, "config-changed").catch(() => {});
+  await saveConfig(true, { hitboxAgent: editingAgentId });
 }
 
 function currentStoredHitbox() {
@@ -1201,9 +1207,10 @@ async function saveConfig(silent = true, opts = {}) {
     const saved = await invoke("save_config", { config });
     config = saved;
     applyAppearance(config.appearance);
-    for (const id of runningInstances.length ? runningInstances : [editingAgentId]) {
+    const targets = opts.hitboxAgent ? [opts.hitboxAgent] : (runningInstances.length ? runningInstances : [editingAgentId]);
+    for (const id of targets) {
       emitTo(`ov-${id}`, "config-changed").catch(() => {});
-      emitTo(`chat-${id}`, "config-changed").catch(() => {});
+      if (!opts.hitboxAgent) emitTo(`chat-${id}`, "config-changed").catch(() => {});
     }
     if (!silent) showToast("Настройки сохранены");
     return saved;
