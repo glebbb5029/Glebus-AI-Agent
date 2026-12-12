@@ -38,23 +38,29 @@ jobs:
       - name: Build portable EXE
         run: npm run tauri build -- --no-bundle
 
-      - name: Prepare release asset
+      - name: Package Windows installers
         shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force -Path dist-app | Out-Null
-          Copy-Item "src-tauri/target/release/glebus-ai-agent.exe" "dist-app/GlebusAIAgent.exe" -Force
-          Get-Item "dist-app/GlebusAIAgent.exe" | Select-Object Name, Length
+        run: ./installer/Build.ps1
 
-      - name: Upload EXE artifact
+      - name: Upload installers
         uses: actions/upload-artifact@v4
         with:
-          name: GlebusAIAgent-Windows-EXE
-          path: dist-app/GlebusAIAgent.exe
+          name: GlebusAI-Agent-Windows
+          path: |
+            dist-app/GlebusSetup.exe
+            dist-app/GlebusAI-Agent-Offline.exe
           if-no-files-found: error
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist-app/GlebusAIAgent.exe
+          files: |
+            dist-app/GlebusSetup.exe
+            dist-app/GlebusAI-Agent-Offline.exe
+          fail_on_unmatched_files: true
+          body: |
+            Скачайте **GlebusSetup.exe**. Этот мастер всегда устанавливает последнюю стабильную версию.
+            Чтобы установить именно эту версию без подключения к сети, выберите **GlebusAI-Agent-Offline.exe**.
+            Перед установкой закройте Glebus AI-Agent через «Выход». Нужны Windows 10/11 x64 и WebView2.
           generate_release_notes: true

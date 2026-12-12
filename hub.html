@@ -27,7 +27,11 @@
         </button>
         <div class="rail-spacer"></div>
         <button class="rail-btn danger" id="exitBtn" type="button" title="Выход">
-          <span class="rail-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v8"/><path d="M6.3 6.5a7 7 0 1 0 11.4 0"/></svg></span><span class="rail-exit-text">Выход <span class="rail-version" id="railVersion">v1.2.11</span></span>
+          <span class="rail-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v8"/><path d="M6.3 6.5a7 7 0 1 0 11.4 0"/></svg></span><span>Выход</span>
+        </button>
+        <button class="rail-btn" data-tab="settings" type="button">
+          <span class="rail-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M10 2h4l.6 2.7 2.2 1.2 2.6-.8 2 3.5-2 1.9v3l2 1.9-2 3.5-2.6-.8-2.2 1.2L14 22h-4l-.6-2.7-2.2-1.2-2.6.8-2-3.5 2-1.9v-3l-2-1.9 2-3.5 2.6.8 2.2-1.2Z"/></svg></span>
+          <span>Настройки</span>
         </button>
       </nav>
 
@@ -42,6 +46,18 @@
           </div>
         </header>
 
+        <section class="tab-panel" data-panel="settings">
+          <section class="card">
+            <div class="card-head"><h2>Glebus AI-Agent</h2><span class="pill" id="appVersion" aria-label="Текущая версия">—</span></div>
+            <p class="hint">Папка данных</p><code id="settingsDataDir">—</code>
+          </section>
+          <section class="card">
+            <div class="card-head"><h2>Удаление приложения</h2></div>
+            <p class="hint">Перед удалением вы сможете выбрать, какие данные сохранить.</p>
+            <button id="uninstallBtn" class="btn remove-app" type="button">Удалить Glebus AI-Agent</button>
+          </section>
+        </section>
+
         <!-- Вкладка: Агенты -->
         <section class="tab-panel active" data-panel="agents">
           <section class="card">
@@ -49,7 +65,7 @@
               <h2>Агенты</h2>
               <span class="pill" id="agentsCount">0</span>
             </div>
-            <p class="hint">Каждый агент — отдельный процесс на экране со своим чатом и историей. Зелёная точка — сейчас запущен.</p>
+            <p class="hint">У каждого агента свой чат и своя история диалогов. Зелёная точка означает, что агент запущен.</p>
             <div class="emotion-add" style="margin-top:12px">
               <input id="newAgentName" type="text" maxlength="48" placeholder="Имя нового агента, например «Нейро»" spellcheck="false" />
               <button class="btn mini" id="addAgentBtn" type="button">Создать агента</button>
@@ -73,7 +89,7 @@
         <section class="tab-panel" data-panel="launch">
           <section class="card">
             <div class="card-head"><h2>Запустить агента</h2></div>
-            <p class="hint">Новый инстанс стартует с последним диалогом этого агента — контекст подхватывается автоматически, если выбрать «С историей».</p>
+            <p class="hint">Выберите «С историей», чтобы продолжить последний диалог с агентом.</p>
             <div class="launch-row">
               <label class="field grow">
                 <span>Агент</span>
@@ -151,7 +167,7 @@
                   <button class="btn mini" id="renameAgentBtn" type="button">Переименовать</button>
                   <button class="btn mini danger-icon" id="deleteAgentBtn" type="button">Удалить агента</button>
                 </div>
-                <p class="hint">Это имя показывается вместо «Glebus» в чате агента, в трее и в списке запущенных.</p>
+                <p class="hint">Это имя показывается вместо «Glebus» в чате агента, в области уведомлений и в списке запущенных агентов.</p>
               </section>
             </aside>
 
@@ -190,7 +206,7 @@
                     <input id="contextLimit" type="number" min="2" max="64" step="1" value="16" />
                   </label>
                   <div class="field">
-                    <span>Цена за 1M токенов ($)</span>
+                    <span>Цена за 1 млн токенов ($)</span>
                     <div class="inline-two">
                       <label class="subfield"><small>Вход</small><input id="inPrice" type="number" min="0" step="0.01" value="0.15" /></label>
                       <label class="subfield"><small>Выход</small><input id="outPrice" type="number" min="0" step="0.01" value="0.60" /></label>
@@ -226,7 +242,7 @@
                     <label class="field">
                       <span>Режим фона</span>
                       <select id="bgMode">
-                        <option value="auto">Авто (не трогать прозрачные PNG, Flood Fill для непрозрачных)</option>
+                        <option value="auto">Авто (удалять только непрозрачный фон)</option>
                         <option value="none">Не удалять фон</option>
                         <option value="manual">Пипетка + область от краёв</option>
                       </select>
@@ -236,7 +252,7 @@
                       <div class="color-row">
                         <input id="bgColor" type="color" value="#ffffff" />
                         <code id="bgColorHex">#FFFFFF</code>
-                        <button class="btn mini ghost" id="pipetteBtn" type="button">Пипетка: выкл</button>
+                        <button class="btn mini ghost" id="pipetteBtn" type="button">Пипетка: выкл.</button>
                       </div>
                     </div>
                     <label class="field">
@@ -254,10 +270,9 @@
                         <span class="pill" id="hitboxState">авто</span>
                       </div>
                       <p class="hint" style="margin-bottom:8px">
-                        По умолчанию хитбокс считается сам по непрозрачным пикселям картинки — отталкивание от пола и стен
-                        идёт от видимого агента, а не от прозрачных полей. Здесь можно вручную обрезать края:
-                        тяните углы рамки на превью или двигайте ползунки. Изменения применяются к выбранной эмоции;
-                        «для всех эмоций» задаёт общий хитбокс агента.
+                        По умолчанию границы хитбокса определяются по непрозрачным пикселям изображения.
+                        Чтобы изменить их для выбранной эмоции, перетащите углы рамки или передвиньте ползунки.
+                        Включите «Для всех эмоций», чтобы задать общий хитбокс агента.
                       </p>
                       <div class="hitbox-modes">
                         <label class="check-row compact">
@@ -275,7 +290,7 @@
                         <label class="field"><span>Сверху: <b id="hitboxTopValue">0</b>%</span><input id="hitboxTop" type="range" min="0" max="90" step="1" value="0" /></label>
                         <label class="field"><span>Снизу: <b id="hitboxBottomValue">0</b>%</span><input id="hitboxBottom" type="range" min="0" max="90" step="1" value="0" /></label>
                       </div>
-                      <p class="hint" id="hitboxHint">Тяните углы зелёной рамки на превью слева — обрезка обновится.</p>
+                      <p class="hint" id="hitboxHint">Перетащите углы зелёной рамки на изображении слева, чтобы изменить хитбокс.</p>
                     </div>
                   </div>
                 </div>
@@ -309,7 +324,7 @@
                 </label>
                 <ul class="privacy-list">
                   <li>Строки без пробелов длиннее 20 символов (пароли, токены, ключи) игнорируются локально.</li>
-                  <li>Текст никогда не отправляется в API без вашего клика по «Объяснить» или «Перевести».</li>
+                  <li>Текст отправляется в API, только когда вы нажимаете «Объяснить» или «Перевести».</li>
                   <li>Все настройки и картинки хранятся только в локальной папке данных приложения.</li>
                 </ul>
               </section>
@@ -330,7 +345,7 @@
                   <option value="sunset">Закат</option>
                   <option value="forest">Лес</option>
                   <option value="graphite">Графит</option>
-                  <option value="custom">Своя (ручная)</option>
+                  <option value="custom">Своя тема</option>
                 </select>
               </label>
               <div class="appearance-colors">
@@ -339,8 +354,8 @@
                 <label class="field"><span>Панели</span><div class="color-row"><input type="color" id="appearancePanel" /><code id="appearancePanelHex"></code></div></label>
                 <label class="field"><span>Текст</span><div class="color-row"><input type="color" id="appearanceText" /><code id="appearanceTextHex"></code></div></label>
                 <label class="field"><span>Фон чата</span><div class="color-row"><input type="color" id="appearanceChatBg" /><code id="appearanceChatBgHex"></code></div></label>
-                <label class="field"><span>Мои пузыри</span><div class="color-row"><input type="color" id="appearanceChatUser" /><code id="appearanceChatUserHex"></code></div></label>
-                <label class="field"><span>Пузыри агента</span><div class="color-row"><input type="color" id="appearanceChatAssistant" /><code id="appearanceChatAssistantHex"></code></div></label>
+                <label class="field"><span>Мои сообщения</span><div class="color-row"><input type="color" id="appearanceChatUser" /><code id="appearanceChatUserHex"></code></div></label>
+                <label class="field"><span>Сообщения агента</span><div class="color-row"><input type="color" id="appearanceChatAssistant" /><code id="appearanceChatAssistantHex"></code></div></label>
               </div>
             </div>
           </section>
@@ -358,14 +373,14 @@
                 </select>
               </label>
               <label class="field">
-                <span>Пузырь размышления (thinking)</span>
+                <span>Индикатор размышлений</span>
                 <select id="appearanceThoughtPos">
                   <option value="top">Сверху</option>
                   <option value="bottom">Снизу</option>
                   <option value="left">Слева</option>
                   <option value="right">Справа</option>
                 </select>
-                <small>Лампочка буфера и индикатор «думает» следуют этой стороне через событие эмоции overlay.</small>
+                <small>С этой стороны будут появляться значок буфера обмена и индикатор размышлений.</small>
               </label>
               <label class="field"><span>Ширина чата: <b id="appearanceChatWidthValue">404</b> px</span><input id="appearanceChatWidth" type="range" min="320" max="640" step="2" /></label>
               <label class="field"><span>Высота чата: <b id="appearanceChatHeightValue">516</b> px</span><input id="appearanceChatHeight" type="range" min="380" max="760" step="2" /></label>
@@ -379,12 +394,28 @@
                 <div class="mini-bubble assistant">Отлично! Чем помочь?</div>
                 <div class="mini-composer">Написать сообщение…</div>
               </div>
-              <p class="hint">Предпросмотр обновляется сразу. Изменения применяются к окнам чатов при следующем открытии или через событие `config-changed`.</p>
+              <p class="hint">Предпросмотр обновляется сразу. Некоторые изменения вступят в силу при следующем открытии чата.</p>
             </div>
           </section>
         </section>
       </div>
     </div>
+
+    <dialog class="modal-card uninstall-dialog" id="uninstallDialog" aria-labelledby="uninstallTitle">
+      <h3 id="uninstallTitle">Удалить Glebus AI-Agent?</h3>
+      <p>Приложение закроется. Выберите, что сделать с данными.</p>
+      <label><input type="radio" name="uninstallMode" id="keepData" checked />
+        <span><b>Сохранить чаты и агентов</b><small>После повторной установки будут доступны история, профили, изображения и настройки.</small></span>
+      </label>
+      <label><input type="radio" name="uninstallMode" id="removeData" />
+        <span><b>Удалить все данные</b><small>Чаты, агенты, изображения и настройки будут удалены без возможности восстановления.</small></span>
+      </label>
+      <p role="alert" id="uninstallError" hidden></p>
+      <div class="modal-actions">
+        <button class="btn ghost" id="cancelUninstall" type="button" autofocus>Отмена</button>
+        <button class="btn remove-app" id="confirmUninstall" type="button">Удалить приложение</button>
+      </div>
+    </dialog>
 
     <div class="modal hidden" id="privacyModal">
       <div class="modal-card">
@@ -393,7 +424,7 @@
           Приложение будет локально проверять скопированный текст и показывать значок
           лампочки над агентом. Пароли, токены и строки без пробелов длиннее
           20 символов игнорируются. Текст не отправляется в сеть, пока вы явно не
-          нажмёте «Объяснить» или «Перевести» в пузыре чата.
+          нажмёте «Объяснить» или «Перевести» в окне чата.
         </p>
         <div class="modal-actions">
           <button class="btn ghost" id="privacyCancel">Отмена</button>

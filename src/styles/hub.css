@@ -478,16 +478,17 @@
   z-index: 30;
 }
 .hub-shell { padding-left: 214px; }
-.rail-version {
-  margin-left: 6px;
-  font-size: 10px; font-weight: 700; letter-spacing: .04em;
-  color: var(--muted);
-  background: rgba(138, 107, 176, 0.16);
-  border: 1px solid rgba(138, 107, 176, 0.35);
-  border-radius: 999px;
-  padding: 1px 7px;
-  white-space: nowrap;
-}
+#settingsDataDir { display: block; margin-top: 8px; overflow-wrap: anywhere; }
+.btn.remove-app { background: #522936; color: #ffccd2; border: 1px solid #975767; }
+.btn.remove-app:hover { background: #713344; }
+#uninstallBtn { margin-top: 16px; }
+.uninstall-dialog { width: min(500px, 92vw); margin: auto; color: var(--text); }
+.uninstall-dialog::backdrop { background: rgba(8,5,13,.76); }
+.uninstall-dialog label { display: flex; align-items: baseline; gap: 12px; padding: 14px; margin-top: 12px; border: 1px solid var(--border); border-radius: 12px; cursor: pointer; }
+.uninstall-dialog label:has(:checked) { background: var(--panel-2); border-color: var(--accent); }
+.uninstall-dialog input { width: auto; accent-color: var(--accent); }
+.uninstall-dialog small { display: block; color: var(--muted); margin-top: 6px; line-height: 1.45; }
+#uninstallError { color: #ffb4bc; margin-top: 12px; }
 .rail-brand { display: flex; justify-content: center; padding: 4px 0 12px; }
 .rail-icon svg { width: 20px; height: 20px; display: block; margin: 0 auto; }
 .rail-btn {

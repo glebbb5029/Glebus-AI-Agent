@@ -1,3 +1,4 @@
+import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
 import { emitTo, listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -138,16 +139,18 @@ const images = {};
 // ---------------------------------------------------------------------------
 
 const TAB_META = {
+  settings: ["Настройки", "Версия приложения и управление данными"],
   agents: ["Агенты", "Управление агентами и их процессами"],
   launch: ["Запуск", "Старт нового агента — с историей или с чистого листа"],
   dialogs: ["Диалоги", "История переписок и статистика по токенам"],
   editor: ["Редактор агента", "Внешность, эмоции, характер и подключение API"],
-  appearance: ["Персонализация", "Цвета, темы, размеры и расположение пузырей"],
+  appearance: ["Персонализация", "Темы, цвета, размеры и расположение окон"],
 };
 
 function switchTab(tab) {
   document.querySelectorAll(".rail-btn[data-tab]").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
   document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("active", p.dataset.panel === tab));
+  UI.saveBtn.hidden = tab === "settings";
   const meta = TAB_META[tab] || TAB_META.agents;
   if (UI.tabTitle) UI.tabTitle.textContent = meta[0];
   if (UI.tabSubtitle) UI.tabSubtitle.textContent = meta[1];
@@ -179,6 +182,7 @@ function isRunning(id) { return runningInstances.includes(id); }
 async function init() {
   bindEvents();
   bindTabs();
+  bindSettings();
 
   try {
     config = await invoke("load_config");
@@ -941,7 +945,7 @@ async function renderBackgroundPreview() {
     UI.bgPreviewHint.textContent =
       "GIF и SVG сохраняются как есть: анимация и вектор не перерисовываются через canvas.";
     UI.pipetteBtn.disabled = true;
-    if (UI.hitboxHint) UI.hitboxHint.textContent = "Для GIF/SVG хитбокс в оверлее меряется по первому кадру/альфе автоматически; ручная обрезка здесь недоступна.";
+    if (UI.hitboxHint) UI.hitboxHint.textContent = "Для GIF и SVG хитбокс определяется автоматически. Ручная обрезка недоступна.";
     return;
   }
 
@@ -1277,6 +1281,30 @@ function escapeHtml(value) {
 // События интерфейса
 // ---------------------------------------------------------------------------
 
+function bindSettings() {
+  getVersion().then(v => { $("appVersion").textContent = "Версия " + v; }).catch(() => {});
+  invoke("get_data_dir").then(path => { $("settingsDataDir").textContent = path; }).catch(() => {});
+  const dialog = $("uninstallDialog");
+  const confirm = $("confirmUninstall");
+  const error = $("uninstallError");
+  $("uninstallBtn").addEventListener("click", () => {
+    $("keepData").checked = true;
+    error.hidden = true;
+    dialog.showModal();
+  });
+  $("cancelUninstall").addEventListener("click", () => dialog.close());
+  confirm.addEventListener("click", async () => {
+    confirm.disabled = true;
+    try {
+      await invoke("uninstall_app", { removeData: $("removeData").checked });
+    } catch (e) {
+      error.textContent = String(e);
+      error.hidden = false;
+      confirm.disabled = false;
+    }
+  });
+}
+
 function bindTabs() {
   document.querySelectorAll(".rail-btn[data-tab]").forEach((btn) => {
     btn.addEventListener("click", () => switchTab(btn.dataset.tab));
@@ -1290,7 +1318,7 @@ function renderAgentSelects() {
     const prev = select.value;
     select.innerHTML = "";
     if (withAll) {
-      const o = document.createElement("option"); o.value = "all"; o.textContent = "Все агенти"; select.appendChild(o);
+      const o = document.createElement("option"); o.value = "all"; o.textContent = "Все агенты"; select.appendChild(o);
     }
     for (const a of agents) {
       const o = document.createElement("option"); o.value = a.id; o.textContent = a.name || a.id; select.appendChild(o);
@@ -1302,7 +1330,7 @@ function renderAgentSelects() {
   fill(UI.dialogsAgentFilter, true);
   if (UI.editorAgentSelect) UI.editorAgentSelect.value = editingAgentId;
   if (UI.launchAgentSelect && !UI.launchAgentSelect.value && agents.length) UI.launchAgentSelect.value = editingAgentId;
-  if (UI.agentsCount) UI.agentsCount.textContent = `${agents.length} персоны`;
+  if (UI.agentsCount) UI.agentsCount.textContent = `Агентов: ${agents.length}`;
 }
 
 function uniqueAgentId() {
@@ -1399,7 +1427,7 @@ function renderAgentsList() {
     row.append(dot, mainEl, acts);
     hostEl.appendChild(row);
   }
-  if (UI.agentsCount) UI.agentsCount.textContent = `${agents.length} персоны`;
+  if (UI.agentsCount) UI.agentsCount.textContent = `Агентов: ${agents.length}`;
 }
 
 function renderRunningList() {
@@ -1413,7 +1441,7 @@ function renderRunningList() {
     row.className = "running-row";
     const mainEl = document.createElement("div"); mainEl.className = "agent-row-main";
     const nm = document.createElement("div"); nm.className = "agent-row-name"; nm.textContent = a?.name || id;
-    const sub = document.createElement("small"); sub.textContent = `instance: ${id}`;
+    const sub = document.createElement("small"); sub.textContent = `Идентификатор: ${id}`;
     mainEl.append(nm, sub);
     const stopBtn = mkBtn("Остановить", "mini danger-icon", async () => { try { await invoke("stop_agent", { agentId: id }); } catch {} await refreshRunning(); });
     const chatBtn = mkBtn("Открыть чат", "mini", async () => { try { await invoke("show_chat", { instanceId: id }); } catch {} });
@@ -1553,7 +1581,7 @@ function bindEvents() {
       try { await invoke("launch_agent", { agentId: a.id }); } catch {}
     }
     await refreshRunning();
-    showToast("Запущены все агенти");
+    showToast("Запущены все агенты");
   });
   UI.refreshDialogsBtn?.addEventListener("click", () => loadDialogs());
   UI.dialogsAgentFilter?.addEventListener("change", renderDialogs);
@@ -1693,11 +1721,11 @@ function bindEvents() {
   UI.hitboxAutoBtn?.addEventListener("click", async () => {
     const box = previewState?.autoBox || null;
     await commitHitbox(box, { applyAll: Boolean(UI.hitboxApplyAll?.checked) });
-    showToast(box ? "Авто-хитбокс по альфе сохранён" : "Авто-хитбокс не определён — оставлен автоматический замер в оверлее");
+    showToast(box ? "Автоматически рассчитанный хитбокс сохранён" : "Не удалось определить границы. Приложение рассчитает их при показе агента.");
   });
   UI.hitboxResetBtn?.addEventListener("click", async () => {
     await commitHitbox(null, { applyAll: Boolean(UI.hitboxApplyAll?.checked) });
-    showToast("Обрезка хитбокса сброшена — используется авто по альфе");
+    showToast("Обрезка сброшена. Хитбокс определяется автоматически.");
   });
   UI.bgPreviewHost.addEventListener("pointermove", onHitboxPointerMove);
   UI.bgPreviewHost.addEventListener("pointerup", onHitboxPointerUp);
@@ -1721,7 +1749,7 @@ function bindEvents() {
 
   UI.pipetteBtn.addEventListener("click", () => {
     pipetteActive = !pipetteActive;
-    UI.pipetteBtn.textContent = `Пипетка: ${pipetteActive ? "вкл" : "выкл"}`;
+    UI.pipetteBtn.textContent = `Пипетка: ${pipetteActive ? "вкл." : "выкл."}`;
     UI.bgPreviewHost.classList.toggle("pipette", pipetteActive);
   });
 
@@ -1762,7 +1790,7 @@ function bindEvents() {
     UI.bgColorHex.textContent = hex;
     UI.bgMode.value = "manual";
     pipetteActive = false;
-    UI.pipetteBtn.textContent = "Пипетка: выкл";
+    UI.pipetteBtn.textContent = "Пипетка: выкл.";
     UI.bgPreviewHost.classList.remove("pipette");
     autoSaveBackground();
   });
