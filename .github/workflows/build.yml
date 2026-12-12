@@ -67,6 +67,10 @@ jobs:
         shell: pwsh
         run: ./installer/Build.ps1
 
+      - name: Store newly built native core in build-cache
+        if: startsWith(github.ref, 'refs/tags/v') && steps.core.outputs.reuse != 'true'
+        run: node scripts/core-release.mjs store
+
       - name: Upload installers
         uses: actions/upload-artifact@v4
         with:
@@ -83,7 +87,6 @@ jobs:
           files: |
             dist-app/GlebusSetup.exe
             dist-app/GlebusAI-Agent-Offline.exe
-            dist-app/core-*.zip
           fail_on_unmatched_files: true
           body: |
             Скачайте **GlebusSetup.exe**. Этот мастер всегда устанавливает последнюю стабильную версию.

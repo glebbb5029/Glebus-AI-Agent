@@ -20,22 +20,35 @@ const id=identity(git('ls-files','-z','src-tauri').toString().split('\0').filter
 const archive=`core-${id}.zip`;
 const output=(k,v)=>process.env.GITHUB_OUTPUT ? appendFileSync(process.env.GITHUB_OUTPUT,`${k}=${v}\n`) : console.log(k,v);
 const action=process.argv[2];
+const branch='refs/heads/build-cache';
+const sha=data=>createHash('sha256').update(data).digest('hex');
+function cacheHead() {
+  if(!git('ls-remote','--heads','origin',branch).length) return null;
+  git('fetch','--quiet','--no-tags','--depth=1','origin',branch);
+  return git('rev-parse','FETCH_HEAD').toString().trim();
+}
 if(action==='resolve') {
+  const head=process.argv[3]==='fresh'?null:cacheHead();
   let reuse=false;
-  if(process.argv[3]!=='fresh') {
-    const url='https://api.github.com/repos/glebbb5029/Glebus-AI-Agent/releases/latest';
-    const response=await fetch(url);
-    if(!response.ok) throw Error(`Release lookup: ${response.status}`);
-    const asset=(await response.json()).assets.find(a=>a.name===archive);
-    if(asset) {
-      const r=await fetch(asset.browser_download_url);
-      if(!r.ok) throw Error(`Core download: ${r.status}`);
-      const data=Buffer.from(await r.arrayBuffer());
-      if('sha256:'+createHash('sha256').update(data).digest('hex')!==asset.digest) throw Error('Core digest mismatch');
-      writeFileSync(join(target,archive),data); reuse=true;
-    }
+  if(head && git('ls-tree','--name-only',head,'--',archive).length) {
+    const data=git('show',head+':'+archive);
+    const expected=git('show',head+':'+archive+'.sha256').toString().trim();
+    if(sha(data)!==expected) throw Error('Cached native core digest mismatch');
+    writeFileSync(join(target,archive),data);
+    reuse=true;
   }
-  output('reuse',reuse); output('archive',archive); console.log(reuse?'Verified previous native core':'Native compilation required',id);
+  output('reuse',reuse); output('archive',archive);
+  console.log(reuse?'Verified native core from build-cache':'Native compilation required',id);
+} else if(action==='store') {
+  // An isolated Git tree: no working tree switch, no source or local settings in the cache.
+  const head=cacheHead();
+  const data=readFileSync(join(target,archive));
+  const put=(args,input)=>execFileSync('git',args,{input}).toString().trim();
+  const blob=bytes=>put(['hash-object','-w','--stdin'],bytes);
+  const tree=put(['mktree'], '100644 blob '+blob(data)+'\t'+archive+'\n100644 blob '+blob(sha(data)+'\n')+'\t'+archive+'.sha256\n');
+  if(head && git('rev-parse',head+'^{tree}').toString().trim()===tree) process.exit(0);
+  const commit=put(['-c','user.name=Glebus Build','-c','user.email=build@users.noreply.github.com','commit-tree',tree,...(head?['-p',head]:[]),'-m','Store Windows core '+id]);
+  git('push','origin',commit+':'+branch);
 } else if(action==='pack') {
   const files={};
   function visit(dir){for(const item of readdirSync(dir,{withFileTypes:true})) {
