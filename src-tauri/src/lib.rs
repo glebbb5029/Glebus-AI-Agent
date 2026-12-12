@@ -135,7 +135,37 @@ fn default_config() -> Value {
     })
 }
 
+// Only the installed copy uses the managed directory. Development builds keep AppData.
+fn install_root() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        let exe = std::env::current_exe().ok()?;
+        let path = exe.to_str()?.trim_start_matches(r"\\?\");
+        if path.eq_ignore_ascii_case(r"C:\Glebus\AI-Agent\GlebusAIAgent.exe") {
+            return Some(PathBuf::from(r"C:\Glebus\AI-Agent"));
+        }
+    }
+    None
+}
+
+#[tauri::command]
+fn uninstall_app(app: AppHandle, window: WebviewWindow, remove_data: bool) -> Result<(), String> {
+    if window.label() != "hub" { return Err("Откройте настройки в главном окне.".into()); }
+    let root = install_root().ok_or("Для этой копии приложения мастер удаления недоступен.")?;
+    let helper = root.join("Uninstall.exe");
+    if !helper.is_file() || !root.join("Data").join(".glebus").is_file() {
+        return Err("Мастер удаления не найден. Повторите установку через GlebusSetup.exe.".into());
+    }
+    std::process::Command::new(helper)
+        .arg(if remove_data { "/PURGE" } else { "/KEEPDATA" })
+        .spawn()
+        .map_err(|e| format!("Не удалось запустить мастер удаления: {e}"))?;
+    app.exit(0);
+    Ok(())
+}
+
 fn app_data_dir(app: &AppHandle) -> PathBuf {
+    if let Some(root) = install_root() { return root.join("Data"); }
     app.path()
         .app_data_dir()
         .unwrap_or_else(|_| PathBuf::from("."))
@@ -2454,6 +2484,7 @@ pub fn run() {
             offer_clipboard,
             take_pending_clipboard,
             quit_app,
+            uninstall_app,
             list_chats,
             get_chat,
             save_chat,

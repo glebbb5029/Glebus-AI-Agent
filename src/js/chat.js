@@ -103,12 +103,12 @@ function renderAgent() {
   if (UI.agentName) UI.agentName.textContent = name;
   const a = normalizeAppearance(config?.appearance);
   if (UI.agentDot) UI.agentDot.style.background = a.accent;
-  if (UI.emptyText) UI.emptyText.textContent = `Привет! Я ${name}. Спросите что-нибудь — агент отреагирует эмоцией.`;
+  if (UI.emptyText) UI.emptyText.textContent = `Привет! Я ${name}. Задайте мне вопрос.`;
 }
 
 function renderModel() {
   const model = config?.api?.model || "модель не выбрана";
-  if (UI.modelPill) { UI.modelPill.textContent = model; UI.modelPill.title = "Сменить модель можно в Хабе настроек"; }
+  if (UI.modelPill) { UI.modelPill.textContent = model; UI.modelPill.title = "Изменить модель можно в редакторе агента"; }
 }
 
 function updateSession(session) {
