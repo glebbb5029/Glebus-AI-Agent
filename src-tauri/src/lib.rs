@@ -1770,6 +1770,93 @@ unsafe extern "system" fn hit_test_wndproc(
     }
 }
 
+// ---------------------------------------------------------------------------
+// Дополнение к сабклассу: переключение WS_EX_TRANSPARENT по позиции курсора.
+//
+// Практика показала, что одного WM_NCHITTEST мало: у прозрачных (layered) окон WebView2
+// хит-тест на уровне ОС может не доходить до нашей оконной процедуры, и прямоугольная
+// область окна продолжает перехватывать клики. Поэтому фоновый поток (только закэшированные
+// снимок + прямые Win32-вызовы, никаких Tauri API и никаких вызовов под локом) ставит/снимает
+// WS_EX_TRANSPARENT: курсор внутри хитбокса или агент удерживается -> окно кликабельно,
+// снаружи -> клики уходят окнам под оверлеем, окно при этом не скрывается.
+// ---------------------------------------------------------------------------
+
+#[cfg(windows)]
+fn start_hit_test_watcher(app: AppHandle) {
+    std::thread::spawn(move || {
+        use std::ffi::c_void;
+        use windows::Win32::Foundation::{HWND, POINT};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetCursorPos, GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE,
+            SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WS_EX_TRANSPARENT,
+        };
+
+        let mut last_interactive: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
+
+        loop {
+            std::thread::sleep(Duration::from_millis(33));
+
+            let mut cursor = POINT { x: 0, y: 0 };
+            if unsafe { GetCursorPos(&mut cursor) }.is_err() {
+                continue;
+            }
+
+            let snapshot: Vec<(String, Option<(i32, i32, i32, i32)>, Option<isize>, i32, i32, bool)> = {
+                let state = app.state::<AppState>();
+                let Ok(map) = state.instances.lock() else { continue };
+                map.iter()
+                    .map(|(id, st)| (id.clone(), st.hitbox, st.hwnd, st.win_x, st.win_y, st.held))
+                    .collect()
+            };
+
+            last_interactive.retain(|id, _| snapshot.iter().any(|(sid, _, _, _, _, _)| sid == id));
+
+            for (id, hitbox, hwnd_val, win_x, win_y, held) in snapshot {
+                let Some(hwnd_isize) = hwnd_val else { continue };
+                if hwnd_isize == 0 {
+                    continue;
+                }
+                let hwnd = HWND(hwnd_isize as *mut c_void);
+
+                // Хитбокса ещё нет (метрики не приехали) — не трогаем стиль, окно как обычно.
+                let Some((hl, ht, hr, hb)) = hitbox else { continue };
+                let inside = cursor.x >= win_x + hl
+                    && cursor.x < win_x + hr
+                    && cursor.y >= win_y + ht
+                    && cursor.y < win_y + hb;
+                let interactive = held || inside;
+
+                if last_interactive.get(&id).copied() == Some(interactive) {
+                    continue;
+                }
+                unsafe {
+                    let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+                    let bit = WS_EX_TRANSPARENT.0 as isize;
+                    let new_style = if interactive { style & !bit } else { style | bit };
+                    if new_style != style {
+                        let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, new_style);
+                        let _ = SetWindowPos(
+                            hwnd,
+                            None,
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                        );
+                    }
+                }
+                last_interactive.insert(id, interactive);
+            }
+        }
+    });
+}
+
+#[cfg(not(windows))]
+fn start_hit_test_watcher(app: AppHandle) {
+    let _ = app;
+}
+
 #[tauri::command]
 fn save_position(app: AppHandle, x: i32, y: i32, agent_id: Option<String>) -> Result<(), String> {
     let agent_id = resolve_agent_id(agent_id);
@@ -2189,6 +2276,7 @@ pub fn run() {
             // фоновых потоков хит-теста больше нет.
             let _ = ensure_instance_windows(app.handle(), "main");
             let _ = apply_geometry_for(app.handle(), "main");
+            start_hit_test_watcher(app.handle().clone());
             Ok(())
         })
         .on_window_event(|window, event| {

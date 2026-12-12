@@ -810,7 +810,62 @@ export function floodFillFromEdges(data, width, height, keyRgb, maxDistSq, bandP
 }
 
 /**
- * Обрабатывает растровое изображение.
+ * Обрезает canvas по bbox непрозрачных пикселей (+ небольшой паддинг под тень/касание).
+ * Возвращает null, если обрезать нечего (полностью непрозрачная или пустая картинка).
+ * Если передан original ImageData тех же размеров — возвращает и его обрезанную копию
+ * (для пипетки в превью, чтобы координаты не разъезжались).
+ */
+function trimCanvasToAlpha(canvas, original) {
+  const width = canvas.width;
+  const height = canvas.height;
+  if (width < 2 || height < 2) return null;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  const data = ctx.getImageData(0, 0, width, height).data;
+  let minX = width, maxX = -1, minY = height, maxY = -1;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (data[(y * width + x) * 4 + 3] > TRANSPARENT_ALPHA) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+  if (maxX < minX || maxY < minY) return null;
+  const pad = Math.max(4, Math.round(Math.max(width, height) * 0.02));
+  const left = Math.max(0, minX - pad);
+  const top = Math.max(0, minY - pad);
+  const right = Math.min(width, maxX + 1 + pad);
+  const bottom = Math.min(height, maxY + 1 + pad);
+  if (left === 0 && top === 0 && right === width && bottom === height) return null;
+
+  const outW = right - left;
+  const outH = bottom - top;
+  const out = document.createElement("canvas");
+  out.width = outW;
+  out.height = outH;
+  const octx = out.getContext("2d");
+  octx.imageSmoothingEnabled = true;
+  octx.imageSmoothingQuality = "high";
+  octx.drawImage(canvas, left, top, outW, outH, 0, 0, outW, outH);
+
+  let croppedOriginal = null;
+  if (original && original.width === width && original.height === height) {
+    croppedOriginal = new ImageData(outW, outH);
+    const src = original.data;
+    const dst = croppedOriginal.data;
+    for (let row = 0; row < outH; row++) {
+      const srcOff = ((top + row) * width + left) * 4;
+      dst.set(src.subarray(srcOff, srcOff + outW * 4), row * outW * 4);
+    }
+  }
+  return { canvas: out, width: outW, height: outH, original: croppedOriginal };
+}
+
+/**
+ * Обрабатывает растровое изображение: удаление фона + обрезка прозрачных полей
+ * точно до видимого персонажа (чтобы окно оверлея не перекрывало лишнюю область).
  * @returns {{canvas: HTMLCanvasElement, changed: boolean, original: ImageData|null, width: number, height: number}}
  */
 function processRaster(img, maxSide) {
@@ -829,34 +884,37 @@ function processRaster(img, maxSide) {
   ctx.drawImage(img, 0, 0, width, height);
 
   const settings = getBgSettings();
-  if (settings.mode === "none") {
-    return { canvas, changed: false, original: null, width, height };
+  let changed = false;
+  let original = null;
+  let workCanvas = canvas;
+
+  if (settings.mode !== "none") {
+    const imageData = ctx.getImageData(0, 0, width, height);
+    original = new ImageData(new Uint8ClampedArray(imageData.data), width, height);
+
+    const skipFlood = settings.mode === "auto" && hasTransparentPerimeter(imageData);
+    if (!skipFlood) {
+      const tolerance = clamp(Number(settings.tolerance) || 24, 5, 100);
+      const maxDistSq = (tolerance * 2.55) ** 2;
+      const bandPx = Math.round(Math.min(width, height) * (settings.edge_band / 100));
+      const keyRgb = hexToRgb(settings.key_color);
+      const removed = floodFillFromEdges(imageData.data, width, height, keyRgb, maxDistSq, bandPx);
+      if (removed > 0) {
+        ctx.putImageData(imageData, 0, 0);
+        changed = true;
+      }
+    }
   }
 
-  const imageData = ctx.getImageData(0, 0, width, height);
-  const original = new ImageData(new Uint8ClampedArray(imageData.data), width, height);
-
-  if (settings.mode === "auto" && hasTransparentPerimeter(imageData)) {
-    return { canvas, changed: false, original, width, height };
+  // Обрезка прозрачных полей до самого персонажа — в любом режиме фона.
+  const trimmed = trimCanvasToAlpha(workCanvas, original);
+  if (trimmed) {
+    workCanvas = trimmed.canvas;
+    changed = true;
+    if (trimmed.original) original = trimmed.original;
   }
 
-  const tolerance = clamp(Number(settings.tolerance) || 24, 5, 100);
-  const maxDistSq = (tolerance * 2.55) ** 2;
-  const bandPx = Math.round(Math.min(width, height) * (settings.edge_band / 100));
-  const keyRgb = hexToRgb(settings.key_color);
-  const removed = floodFillFromEdges(
-    imageData.data,
-    width,
-    height,
-    keyRgb,
-    maxDistSq,
-    bandPx
-  );
-
-  if (removed > 0) {
-    ctx.putImageData(imageData, 0, 0);
-  }
-  return { canvas, changed: removed > 0, original, width, height };
+  return { canvas: workCanvas, changed, original, width: workCanvas.width, height: workCanvas.height };
 }
 
 function fitRect(imageWidth, imageHeight, canvasWidth, canvasHeight, padding = 8) {
