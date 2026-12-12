@@ -1876,9 +1876,10 @@ fn start_hit_test_watcher(app: AppHandle) {
         use std::ffi::c_void;
         use windows::Win32::Foundation::{HWND, POINT};
         use windows::Win32::Foundation::RECT;
+        use windows::Win32::Graphics::Gdi::{RedrawWindow, RDW_INVALIDATE, RDW_ALLCHILDREN};
         use windows::Win32::UI::WindowsAndMessaging::{
             GetCursorPos, GetWindowLongPtrW, GetWindowRect, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE,
-            SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WS_EX_TRANSPARENT,
+            SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, HWND_TOP, WS_EX_TRANSPARENT,
         };
 
         // Ключ — HWND родителя (isize), без клонирования String-ключей инстансов на каждый тик.
@@ -1941,17 +1942,24 @@ fn start_hit_test_watcher(app: AppHandle) {
                         let new_style = if interactive { style & !bit } else { style | bit };
                         if new_style != style {
                             let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, new_style);
+                            // Как в 1.2.9: возвращаем окно наверх без активации и смены размера.
                             let _ = SetWindowPos(
                                 hwnd,
-                                None,
+                                Some(HWND_TOP),
                                 0,
                                 0,
                                 0,
                                 0,
-                                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER | SWP_FRAMECHANGED,
+                                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
                             );
                         }
                     }
+                }
+                // После смены стиля всей группы запрашиваем перерисовку без очистки фона.
+                // Только на переходе, а не при каждом опросе курсора.
+                unsafe {
+                    let parent = HWND(parent_isize as *mut c_void);
+                    let _ = RedrawWindow(Some(parent), None, None, RDW_INVALIDATE | RDW_ALLCHILDREN);
                 }
                 last_interactive.insert(parent_isize, interactive);
             }
