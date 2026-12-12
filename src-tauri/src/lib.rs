@@ -976,6 +976,8 @@ struct ChatMessage {
 
 #[derive(Debug, Deserialize)]
 struct ChatRequest {
+    #[serde(default)]
+    title_only: bool,
     base_url: String,
     api_key: String,
     model: String,
@@ -1227,15 +1229,20 @@ async fn chat_completion(
         }
         names
     };
-    let full_system =
-        build_system_prompt(&request.system_prompt, request.grumpy_mode, &emotion_names);
+    let full_system = if request.title_only {
+        request.system_prompt.clone()
+    } else {
+        build_system_prompt(&request.system_prompt, request.grumpy_mode, &emotion_names)
+    };
     let mut payload: Vec<Value> = Vec::with_capacity(request.messages.len() + 2);
     payload.push(json!({ "role": "system", "content": full_system }));
     for message in &request.messages {
         payload.push(json!({ "role": message.role, "content": message.content }));
     }
     // Краткое напоминание в самом конце контекста при каждом запросе.
-    payload.push(json!({ "role": "system", "content": emotion_reminder(&emotion_names) }));
+    if !request.title_only {
+        payload.push(json!({ "role": "system", "content": emotion_reminder(&emotion_names) }));
+    }
 
     let endpoint = if base_url.ends_with("/chat/completions") {
         base_url.clone()

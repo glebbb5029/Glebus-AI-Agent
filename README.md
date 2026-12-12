@@ -2,7 +2,7 @@
 
 Сверхлёгкий интерактивный ИИ-питомец для **Windows 10/11** на **Tauri v2** (Rust + HTML/CSS/Vanilla JS). Живёт поверх всех окон, качается на пружинном маятнике, реагирует эмоциями на ответы нейросети и общается через компактный пузырь чата.
 
-## Установка на Windows 10/11 x64 · 1.3.1
+## Установка на Windows 10/11 x64 · 1.3.2
 
 1. Скачайте [GlebusSetup.exe](https://github.com/glebbb5029/Glebus-AI-Agent/releases/latest/download/GlebusSetup.exe). Нужны Microsoft Edge WebView2 и .NET Framework 4.5 или новее.
 2. Закройте запущенную копию через «Выход». Перед первым переходом с переносной версии рекомендуется сделать копию `%APPDATA%\com.glebus.aiagent`.

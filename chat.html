@@ -13,12 +13,7 @@
         <div class="chat-brand">
           <span class="dot" id="agentDot"></span>
           <div class="chat-brand-text">
-            <div class="chat-title-row">
-              <strong id="agentName">Glebus</strong>
-              <span class="chat-title-sep">·</span>
-              <input id="chatTitleInput" class="chat-title-input" type="text" value="Новый диалог" maxlength="80" spellcheck="false" title="Название этого диалога — можно изменить" />
-              <button class="icon-btn mini" id="renameBtn" title="Сохранить название диалога">✎</button>
-            </div>
+            <strong id="agentName">Glebus</strong>
             <small id="modelPill">модель</small>
           </div>
         </div>
@@ -28,6 +23,11 @@
           <button class="icon-btn" id="newChatBtn" title="Новый диалог">＋</button>
           <button class="icon-btn" id="hubBtn" title="Настройки">⚙</button>
           <button class="icon-btn" id="closeChatBtn" title="Скрыть">✕</button>
+        </div>
+        <div class="chat-title-row">
+          <textarea rows="1" id="chatTitleInput" class="chat-title-input" maxlength="80" spellcheck="false" aria-label="Название диалога" placeholder="Новый диалог"></textarea>
+          <button class="icon-btn mini" id="renameBtn" title="Изменить название диалога">✎</button>
+          <button class="icon-btn mini" id="autoTitleBtn" title="Обновить название по переписке и включить автопереименование" aria-label="Обновить название по переписке">↻</button>
         </div>
       </header>
 
