@@ -96,14 +96,26 @@ Section "Glebus AI-Agent"
   ${If} ${Errors}
     Abort "Не удалось распаковать приложение."
   ${EndIf}
+  File /oname=Glebus.ui.new "..\dist-app\Glebus.ui"
+  ${If} ${Errors}
+    Delete "$INSTDIR\GlebusAIAgent.new"
+    Abort "Не удалось распаковать интерфейс."
+  ${EndIf}
   ; Keep the previous executable until extraction succeeds. A running app locks its image.
   retryReplace:
   System::Call 'kernel32::MoveFileExW(w "$INSTDIR\GlebusAIAgent.new", w "$INSTDIR\${APP}", i 9) i.r0'
   ${If} $0 == 0
     MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Не удалось обновить приложение. Закройте его через меню «Выход» и повторите попытку." IDRETRY retryReplace
     Delete "$INSTDIR\GlebusAIAgent.new"
+    Delete "$INSTDIR\Glebus.ui.new"
     Abort
   ${EndIf}
+  System::Call 'kernel32::MoveFileExW(w "$INSTDIR\Glebus.ui.new", w "$INSTDIR\Glebus.ui", i 9) i.r0'
+  ${If} $0 == 0
+    MessageBox MB_ICONSTOP "Не удалось заменить интерфейс. Закройте приложение и повторите установку."
+    Abort
+  ${EndIf}
+  ClearErrors
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   ${If} ${Errors}
     Abort "Не удалось создать программу удаления."
@@ -169,6 +181,8 @@ Section "Uninstall"
       MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Закройте Glebus AI-Agent через меню «Выход» и повторите попытку." IDRETRY waitForExit
       Abort
     ${EndIf}
+  Delete "$INSTDIR\Glebus.ui"
+  Delete "$INSTDIR\Glebus.ui.new"
   ${If} $Purge == 1
   ${AndIf} ${FileExists} "$INSTDIR\Data\.glebus"
     ClearErrors

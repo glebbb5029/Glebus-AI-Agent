@@ -2471,7 +2471,11 @@ fn create_tray(app: &AppHandle) -> tauri::Result<()> {
 // Точка входа
 // ---------------------------------------------------------------------------
 
+mod ui_bundle;
+
 pub fn run() {
+    let mut context = tauri::generate_context!();
+    let _ = ui_bundle::load(&mut context);
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
@@ -2557,7 +2561,7 @@ pub fn run() {
                 }
             }
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building tauri application")
         .run(|_app, event| {
             if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
