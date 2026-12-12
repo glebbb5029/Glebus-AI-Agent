@@ -237,44 +237,38 @@ function toggleChatsPanel(force) {
   if (show) renderChatsList();
 }
 
-function cleanGeneratedTitle(raw) {
+function cleanGeneratedTitle(raw, emotionsList) {
   if (!raw) return "";
-  let t = String(raw)
-    .replace(/^\s*(?:title|название)\s*[:\-]\s*/i, "")
-    .replace(/["«»]/g, " ")
+  // Сначала срезаем возможный тег эмоции (модель обязана начинать с него по системному промпту).
+  let t = stripEmotionTag(String(raw), emotionsList || []).trim();
+  t = t.split("\n")[0].trim();
+  t = t
+    .replace(/^\s*(?:title|название|заголовок)\s*[:\-—]\s*/i, "")
+    .replace(/^[«"“”\s]+|[»"“”\s]+$/g, "")
     .replace(/\s+/g, " ")
+    .trim()
+    .replace(/\.$/, "")
     .trim();
-  // Отрезаем возможный тег эмоции и хвост после него.
-  t = t.replace(/^\[[^\]]+\]\s*/, "").trim();
-  // Берём только первую содержательную строку.
-  t = t.split("\n")[0].trim().replace(/\.$/, "").trim();
   const words = t.split(/\s+/).filter(Boolean).slice(0, 6);
   t = words.join(" ");
   return t.slice(0, 80);
 }
 
 /**
- * Просит модель придумать короткое название диалога (2–5 слов) по переписке.
- * Вызывается после каждого обмена, но запрос уходит только если названия ещё нет
- * или тема диалога заметно сменилась (последнее сообщение пользователя сильно
- * отличается от начала и прошло >= 2 обменов с момента последнего заголовка).
+ * Сама нейросеть решает судьбу заголовка после КАЖДОГО обмена:
+ *  - тема та же  -> отвечает ровно "SAME", заголовок не трогаем;
+ *  - темы ещё нет или тема диалога кардинально сменилась
+ *                 -> отвечает новым заголовком в 2–5 слов.
+ * Так агент сам меняет название при смене темы, без просьб пользователя и без локальных эвристик.
+ * Ручное название из поля ввода (titleManuallySet) не перезаписывается — проверяется вызывающим кодом.
  */
-async function suggestChatTitle({ config: cfg, agent, emotions, messages, currentTitle, userText }) {
-  const exchangeCount = messages.filter((m) => m.role === "user").length;
+async function suggestChatTitle({ config: cfg, agent, emotions, messages, currentTitle }) {
   const hasTitle = Boolean(currentTitle && currentTitle !== "Новый диалог");
-  // После первого обмена название обязательно генерируем. Дальше — только при смене темы:
-  // проверяем каждые 4 обмена или когда тема последнего сообщения не пересекается с заголовком.
-  const shouldRegenerate =
-    !hasTitle ||
-    exchangeCount >= 4 && exchangeCount % 4 === 0 ||
-    (exchangeCount >= 3 && topicLikelyChanged(currentTitle, userText));
-  if (!shouldRegenerate) return currentTitle || "";
-
   const transcript = messages
-    .slice(-8)
+    .slice(-10)
     .map((m) => `${m.role === "user" ? "Пользователь" : "Ассистент"}: ${String(m.content || "").slice(0, 300)}`)
     .join("\n")
-    .slice(0, 2400);
+    .slice(0, 2800);
 
   try {
     const result = await invoke("chat_completion", {
@@ -286,31 +280,28 @@ async function suggestChatTitle({ config: cfg, agent, emotions, messages, curren
           {
             role: "user",
             content:
-              `Придумай короткое название этого диалога в 2–5 слов, отражающее его главную тему. ` +
-              `Ответь ТОЛЬКО названием, без кавычек, без точки в конце и без пояснений.\n\n${transcript}`,
+              `Текущее название этого диалога: «${hasTitle ? currentTitle : ""}».\n\n` +
+              `Переписка (последние сообщения):\n${transcript}\n\n` +
+              `Правила:\n` +
+              `- Если заголовка ещё нет — придумай короткий заголовок этого диалога в 2–5 слов по его теме.\n` +
+              `- Если заголовок уже есть и диалог всё ещё про то же самое — ответь ровно одним словом: SAME\n` +
+              `- Если тема диалога кардинально изменилась и старый заголовок больше не про это — придумай новый заголовок в 2–5 слов.\n` +
+              `Отвечай ТОЛЬКО заголовком или словом SAME: без кавычек, без точки в конце, без пояснений и без префиксов.`,
           },
         ],
         emotions: (emotions || []).map((i) => i.name),
         system_prompt:
-          "Ты помогаешь придумывать заголовки диалогов. Отвечай только названием: 2–5 слов, по-русски, без кавычек и пояснений.",
+          "Ты помогаешь следить за заголовками диалогов. Отвечай только заголовком (2–5 слов, по-русски) или ровно словом SAME, если тема не изменилась. Без кавычек, пояснений и префиксов.",
         grumpy_mode: Boolean(agent?.grumpy_mode ?? cfg.persona?.grumpy_mode),
       },
     });
-    const named = cleanGeneratedTitle(result?.content || "");
-    return named || currentTitle || "";
+    const cleaned = cleanGeneratedTitle(result?.content || "", emotions);
+    if (!cleaned || /^same\.?$/i.test(cleaned)) return currentTitle || "";
+    if (hasTitle && cleaned.toLowerCase() === String(currentTitle).trim().toLowerCase()) return currentTitle;
+    return cleaned;
   } catch {
     return currentTitle || "";
   }
-}
-
-function topicLikelyChanged(title, userText) {
-  if (!title || !userText) return false;
-  const stop = new Set(["как", "что", "это", "для", "про", "нем", "она", "он", "они", "быть", "или", "привет", "помощь", "расскажи", "напиши", "объясни"]);
-  const titleWords = new Set(title.toLowerCase().split(/[^a-zа-яё0-9]+/i).filter((w) => w.length > 3 && !stop.has(w)));
-  if (!titleWords.size) return false;
-  const userWords = userText.toLowerCase().split(/[^a-zа-яё0-9]+/i).filter((w) => w.length > 3);
-  const overlap = userWords.some((w) => titleWords.has(w) || [...titleWords].some((tw) => tw.startsWith(w.slice(0, 4)) || w.startsWith(tw.slice(0, 4))));
-  return !overlap;
 }
 
 async function renameCurrentChat() {
@@ -328,24 +319,6 @@ async function renameCurrentChat() {
     // Не глотаем ошибку молча — показываем её в чате, чтобы было видно, что переименовать не удалось.
     addErrorMessage(`Не удалось переименовать диалог: ${e}`);
   }
-}
-
-function detectRenameRequest(text) {
-  const t = String(text || "").toLowerCase();
-  // Просьбы вида «поменяй название», «переименуй диалог», «назови диалог ...» обрабатываются локально:
-  // модель не умеет писать в UI, она только предлагает варианты текстом (см. скриншот бага).
-  const patterns = [
-    /переименуй(?:\s+этот)?(?:\s+диалог|\s+чат)?\s*(?:в|на|:)?\s*(.+)/i,
-    /поменяй\s+(?:название|заголовок)(?:\s+этого)?(?:\s+диалога|\s+чата)?\s*(?:в|на|:)?\s*(.+)/i,
-    /смени\s+(?:название|заголовок)(?:\s+этого)?(?:\s+диалога|\s+чата)?\s*(?:в|на|:)?\s*(.+)/i,
-    /назови\s+(?:этот\s+)?(?:диалог|чат)\s+(.+)/i,
-    /название\s+(?:диалога|чата)\s*(?:—|:|-)?\s*(.+)/i,
-  ];
-  for (const re of patterns) {
-    const m = t.match(re);
-    if (m && m[1] && m[1].trim().length >= 2) return m[1].trim().replace(/["«»]/g, "").replace(/\.$/, "").trim();
-  }
-  return null;
 }
 
 async function persistCurrent(extra = {}) {
@@ -501,32 +474,6 @@ async function send(text) {
   setBusy(true);
   const chat = await ensureCurrentChat();
 
-  // Локальная команда переименования: если пользователь просит переименовать диалог —
-  // применяем прямо здесь, а модели подсовываем короткую системную подсказку, чтобы она
-  // не отвечала «не могу» и не угадывала варианты вместо действия.
-  const renameTarget = detectRenameRequest(trimmed);
-  if (renameTarget) {
-    const title = renameTarget.replace(/\s+/g, " ").slice(0, 80) || "Новый диалог";
-    addUserMessage(trimmed);
-    UI.input.value = "";
-    autoResizeInput();
-    try {
-      const updated = await invoke("rename_chat", { chatId: currentChat.id, title });
-      currentChat = { ...updated, titleManuallySet: true };
-      if (UI.chatTitleInput) UI.chatTitleInput.value = currentChat.title;
-      chats = chats.map((c) => (c.id === updated.id ? currentChat : c));
-      renderChatsList();
-      emitTo("hub", "chats-changed", {}).catch(() => {});
-      addAssistantMessage(`Готово — диалог теперь называется «${currentChat.title}».`, []);
-    } catch (e) {
-      addErrorMessage(`Не удалось переименовать диалог: ${e}`);
-    }
-    setBusy(false);
-    UI.input.focus();
-    return;
-  }
-
-  const vagueRename = /переимен|название.{0,20}диалог|поменяй.{0,20}название|смени.{0,20}название/i.test(trimmed);
   addUserMessage(trimmed);
   UI.input.value = "";
   autoResizeInput();
@@ -541,19 +488,8 @@ async function send(text) {
     const limit = clamp(Number(config.api.context_limit) || 16, 2, 64);
     const prior = historyOf(chat).filter((m) => ["user", "assistant"].includes(m.role));
     const messages = [...prior, { role: "user", content: trimmed }].slice(-limit);
-    // Если пользователь туманно попросил переименовать без нового названия — подсказываем модели,
-    // что переименованием занимается интерфейс по полю заголовка над чатом, и предлагать варианты нужно
-    // только если он прямо об этом попросит; название из следующего сообщения применит локальный обработчик выше.
-    if (vagueRename) {
-      messages.push({
-        role: "system",
-        content:
-          "Пользователь просит переименовать этот диалог, но не указал новое название. " +
-          "Не говори, что не можешь переименовать. Кратко скажи, что название меняется в поле заголовка над чатом, " +
-          "и попроси прислать новое название одним сообщением — интерфейс применит его сам.",
-      });
-    }
 
+    const basePrompt = agent?.system_prompt ?? config.persona.system_prompt ?? "";
     const result = await invoke("chat_completion", {
       request: {
         base_url: config.api.base_url,
@@ -561,7 +497,11 @@ async function send(text) {
         model: config.api.model,
         messages,
         emotions: emotions.map((i) => i.name),
-        system_prompt: agent?.system_prompt ?? config.persona.system_prompt ?? "",
+        system_prompt:
+          basePrompt +
+          "\n\n[СИСТЕМА] Заголовок этого диалога обновляется автоматически самим интерфейсом, когда тема меняется. " +
+          "Никогда не говори, что ты не можешь переименовать диалог, и не проси пользователя делать это вручную в UI. " +
+          "Если пользователь просит сменить название — просто продолжай разговор по новой теме, заголовок подхватится сам.",
         grumpy_mode: Boolean(agent?.grumpy_mode ?? config.persona.grumpy_mode),
       },
     });
