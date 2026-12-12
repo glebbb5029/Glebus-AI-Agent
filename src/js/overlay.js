@@ -312,7 +312,13 @@ async function reportSpriteMetrics(emotion = currentEmotion) {
 }
 
 let lastReportedHitboxKey = "";
-function reportHitboxToRust() {
+let lastHitboxReportAt = 0;
+let hitboxHeld = false;
+function reportHitboxToRust(force = false) {
+  const now = performance.now();
+  // Во время перетаскивания/полёта позиция меняется каждый кадр — шлём не чаще раза в 40 мс,
+  // watcher опрашивает каждые 33 мс, лаг в один тик незаметен. Принудительно — по событиям.
+  if (!force && draggingOrFlying() && now - lastHitboxReportAt < 40) return;
   const hb = spriteHitboxHorizontalLogical();
   const top = spriteHitboxTopLogical();
   const bottom = spriteBottomOffsetLogical();
@@ -324,13 +330,22 @@ function reportHitboxToRust() {
   const topPx = Math.round(Math.min(top, bulbTop) * scale);
   const right = Math.round(Math.max(hb.right, bulbRight) * scale);
   const bottomPx = Math.round(bottom * scale);
-  const key = `${left},${topPx},${right},${bottomPx}`;
-  if (key === lastReportedHitboxKey) return;
+  const winX = Math.round(posX * scale);
+  const winY = Math.round(posY * scale);
+  const key = `${left},${topPx},${right},${bottomPx}@${winX},${winY}:${hitboxHeld ? 1 : 0}`;
+  if (!force && key === lastReportedHitboxKey) return;
   lastReportedHitboxKey = key;
+  lastHitboxReportAt = now;
   invoke("set_hitbox_metrics", {
     left, top: topPx, right, bottom: bottomPx,
     instanceId: INSTANCE_ID,
+    winX, winY,
+    held: hitboxHeld,
   }).catch(() => {});
+}
+
+function draggingOrFlying() {
+  return dragging || flying;
 }
 
 async function setEmotion(emotion, autoResetMs = 2000) {
@@ -400,6 +415,8 @@ function onPointerDown(event) {
   pointerId = event.pointerId;
   try { window.setPointerCapture?.(pointerId); } catch {}
   dragging = true; flying = false; landedAngryPending = false;
+  hitboxHeld = true;
+  reportHitboxToRust(true);
   dragMoved = false;
   pressX = event.screenX; pressY = event.screenY;
   cursorX = event.screenX; cursorY = event.screenY;
@@ -433,6 +450,8 @@ function onPointerMove(event) {
 function onPointerUp(event) {
   if (!dragging || (event.pointerId !== undefined && event.pointerId !== pointerId)) return;
   dragging = false;
+  hitboxHeld = false;
+  reportHitboxToRust(true);
   host.classList.remove("dragging");
   if (pointerId !== null) { try { host.releasePointerCapture(pointerId); } catch {} }
   pointerId = null;
@@ -467,6 +486,9 @@ function moveWindow() {
   if (x === lastSetX && y === lastSetY) return;
   lastSetX = x; lastSetY = y;
   win.setPosition(new PhysicalPosition(x, y)).catch(() => {});
+  // Фоновий hit-test в Rust считает экранный прямоугольник от закэшированной позиции окна —
+  // держим её свежей во время драга/полёта (троттлинг внутри reportHitboxToRust).
+  reportHitboxToRust();
 }
 
 function savePos() {
@@ -477,7 +499,9 @@ async function land() {
   flying = false;
   flyVX = 0; flyVY = 0;
   if (floorY !== null) posY = floorY;
+  hitboxHeld = false;
   moveWindow();
+  reportHitboxToRust(true);
   savePos();
   if (landedAngryPending) {
     landedAngryPending = false;
