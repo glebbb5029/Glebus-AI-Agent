@@ -559,13 +559,13 @@ function updateHitboxUiFromStored() {
   drawHitboxFrame();
 }
 
-function drawHitboxFrame() {
+function drawHitboxFrame(dragBox) {
   const hostEl = UI.bgPreviewHost;
   if (!hostEl || !previewState?.rect) return;
   // Удаляем старую рамку.
   hostEl.querySelectorAll(".hitbox-frame").forEach((el) => el.remove());
   const { rect } = previewState;
-  const custom = currentStoredHitbox();
+  const custom = dragBox ?? currentStoredHitbox();
   const box = custom || previewState.autoBox || { left: 0, top: 0, right: 1, bottom: 1 };
   const frame = document.createElement("div");
   frame.className = "hitbox-frame" + (custom ? "" : " auto");
@@ -573,10 +573,12 @@ function drawHitboxFrame() {
   const y = rect.y + box.top * rect.height;
   const w = Math.max(8, (box.right - box.left) * rect.width);
   const h = Math.max(8, (box.bottom - box.top) * rect.height);
-  frame.style.left = `${(x / hostEl.clientWidth) * 100}%`;
-  frame.style.top = `${(y / hostEl.clientHeight) * 100}%`;
-  frame.style.width = `${(w / hostEl.clientWidth) * 100}%`;
-  frame.style.height = `${(h / hostEl.clientHeight) * 100}%`;
+  // rect задан в пикселях canvas; у скрытой вкладки размеры DOM равны нулю.
+  const canvas = UI.bgCanvas;
+  frame.style.left = `${(x / canvas.width) * 100}%`;
+  frame.style.top = `${(y / canvas.height) * 100}%`;
+  frame.style.width = `${(w / canvas.width) * 100}%`;
+  frame.style.height = `${(h / canvas.height) * 100}%`;
   for (const corner of ["tl", "tr", "bl", "br"]) {
     const handle = document.createElement("div");
     handle.className = `hitbox-corner ${corner}`;
@@ -628,34 +630,7 @@ function onHitboxPointerMove(event) {
   syncHitboxSliders(box);
   // Временно рисуем без сохранения: подменяем stored на лету через previewState.dragBox.
   previewState.dragBox = box;
-  drawHitboxFrameFromDrag(box);
-}
-
-function drawHitboxFrameFromDrag(box) {
-  const hostEl = UI.bgPreviewHost;
-  if (!hostEl || !previewState?.rect) return;
-  hostEl.querySelectorAll(".hitbox-frame").forEach((el) => el.remove());
-  const { rect } = previewState;
-  const frame = document.createElement("div");
-  frame.className = "hitbox-frame";
-  const x = rect.x + box.left * rect.width;
-  const y = rect.y + box.top * rect.height;
-  const w = Math.max(8, (box.right - box.left) * rect.width);
-  const h = Math.max(8, (box.bottom - box.top) * rect.height);
-  frame.style.left = `${(x / hostEl.clientWidth) * 100}%`;
-  frame.style.top = `${(y / hostEl.clientHeight) * 100}%`;
-  frame.style.width = `${(w / hostEl.clientWidth) * 100}%`;
-  frame.style.height = `${(h / hostEl.clientHeight) * 100}%`;
-  for (const corner of ["tl", "tr", "bl", "br"]) {
-    const handle = document.createElement("div");
-    handle.className = `hitbox-corner ${corner}`;
-    handle.dataset.corner = corner;
-    const pos = { tl: ["0%", "0%"], tr: ["100%", "0%"], bl: ["0%", "100%"], br: ["100%", "100%"] }[corner];
-    handle.style.left = pos[0]; handle.style.top = pos[1];
-    handle.addEventListener("pointerdown", onHitboxCornerDown);
-    frame.appendChild(handle);
-  }
-  hostEl.appendChild(frame);
+  drawHitboxFrame(box);
 }
 
 async function onHitboxPointerUp(event) {
@@ -1019,7 +994,6 @@ async function renderBackgroundPreview() {
       ? "Режим «Не удалять фон»: изображение не изменяется."
       : "Пунктирная рамка показывает границу зоны, в которой разрешена заливка.";
   updateHitboxUiFromStored();
-  drawHitboxFrame();
 }
 
 async function applyBackgroundToActiveImage() {
@@ -1690,7 +1664,7 @@ function bindEvents() {
     if (!previewState) return;
     const box = hitboxFromSliders();
     previewState.dragBox = box;
-    drawHitboxFrameFromDrag(box);
+    drawHitboxFrame(box);
     await commitHitbox(box, { applyAll: Boolean(UI.hitboxApplyAll?.checked) });
   }, 260);
   for (const el of [UI.hitboxLeft, UI.hitboxRight, UI.hitboxTop, UI.hitboxBottom]) {
