@@ -1283,7 +1283,10 @@ function escapeHtml(value) {
 
 function bindSettings() {
   getVersion().then(v => { $("appVersion").textContent = "Версия " + v; }).catch(() => {});
-  invoke("get_data_dir").then(path => { $("settingsDataDir").textContent = path; }).catch(() => {});
+  const openDataDir = $("openDataDir");
+  openDataDir.addEventListener("click", async () => {
+    try { await invoke("open_data_dir"); } catch (e) { showToast(`Не удалось открыть папку: ${e}`, true); }
+  });
   const dialog = $("uninstallDialog");
   const confirm = $("confirmUninstall");
   const error = $("uninstallError");

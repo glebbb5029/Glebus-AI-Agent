@@ -478,7 +478,7 @@
   z-index: 30;
 }
 .hub-shell { padding-left: 214px; }
-#settingsDataDir { display: block; margin-top: 8px; overflow-wrap: anywhere; }
+.btn.open-data-dir { margin-top: 14px; }
 .btn.remove-app { background: #522936; color: #ffccd2; border: 1px solid #975767; }
 .btn.remove-app:hover { background: #713344; }
 #uninstallBtn { margin-top: 16px; }

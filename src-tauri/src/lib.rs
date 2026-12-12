@@ -149,6 +149,25 @@ fn install_root() -> Option<PathBuf> {
 }
 
 #[tauri::command]
+fn open_data_dir(app: AppHandle) -> Result<(), String> {
+    let dir = app_data_dir(&app);
+    fs::create_dir_all(&dir).map_err(|error| format!("Не удалось создать папку данных: {error}"))?;
+    #[cfg(windows)]
+    {
+        // Приложение не должно стартовать через explorer: передаём путь отдельным аргументом.
+        std::process::Command::new("explorer")
+            .arg(&dir)
+            .spawn()
+            .map_err(|error| format!("Не удалось открыть проводник: {error}"))?;
+        return Ok(());
+    }
+    #[cfg(not(windows))]
+    {
+        return Err("Открытие папки доступно только в Windows.".into());
+    }
+}
+
+#[tauri::command]
 fn uninstall_app(app: AppHandle, window: WebviewWindow, remove_data: bool) -> Result<(), String> {
     if window.label() != "hub" { return Err("Откройте настройки в главном окне.".into()); }
     let root = install_root().ok_or("Для этой копии приложения мастер удаления недоступен.")?;
@@ -2485,6 +2504,7 @@ pub fn run() {
             take_pending_clipboard,
             quit_app,
             uninstall_app,
+            open_data_dir,
             list_chats,
             get_chat,
             save_chat,
