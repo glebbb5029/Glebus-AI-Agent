@@ -27,14 +27,17 @@ use tauri::{
 struct AppState {
     /// API-ключ, введённый вручную в Хабе. Никогда не пишется в config.json.
     session_key: Mutex<String>,
-    /// Физическое смещение от верхней границы окна оверлея до визуальной макушки спрайта.
-    sprite_top: Mutex<Option<f64>>,
     /// Текст из буфера, ожидающий открытия чата (чтобы не потерять событие).
     pending_clipboard: Mutex<Option<String>>,
     clipboard_enabled: Arc<AtomicBool>,
     clipboard_last: Arc<Mutex<String>>,
     /// Живые инстансы персонажей: instanceId -> runtime-состояние.
     instances: Mutex<HashMap<String, InstanceState>>,
+    /// Кэш config.json: ключ = (mtime unix-nanos, размер файла). Избавляет от повторного
+    /// чтения/парсинга/нормализации на каждый чих (position_chat_for дёргался на каждый Moved).
+    config_cache: Mutex<Option<((u64, u64), Value)>>,
+    /// Кэш chats.json тем же ключом: save_chat/list_chats больше не перечитывают файл целиком.
+    chats_cache: Mutex<Option<((u64, u64), Vec<Value>)>>,
 }
 
 #[derive(Default)]
@@ -56,6 +59,9 @@ struct InstanceState {
     win_y: i32,
     /// Агент сейчас удерживается (перетаскивание): регион окна зафиксирован на хитбоксе.
     held: bool,
+    /// Прямоугольники текущего оконного региона (SetWindowRgn) в физических px окна.
+    /// Служит ключом дедупликации: регион пересоздаётся только при реальном изменении.
+    region_rects: Vec<(i32, i32, i32, i32)>,
 }
 
 // ---------------------------------------------------------------------------
@@ -463,19 +469,46 @@ fn chats_path(app: &AppHandle) -> PathBuf {
     app_data_dir(app).join("chats.json")
 }
 
+/// Ключ актуальности файла для кэшей конфига/чатов: (mtime в unix-nanos, размер).
+/// stat дешевле чтения+парсинга+нормализации на порядок, а пишет файлы только само приложение.
+fn file_stamp(path: &Path) -> Option<(u64, u64)> {
+    let meta = fs::metadata(path).ok()?;
+    let nanos = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    Some((nanos, meta.len()))
+}
+
 fn read_chats(app: &AppHandle) -> Vec<Value> {
     let path = chats_path(app);
-    if let Ok(text) = fs::read_to_string(&path) {
-        if let Ok(value) = serde_json::from_str::<Value>(&text) {
-            if let Some(items) = value.get("chats").and_then(Value::as_array) {
-                return items.clone();
-            }
-            if let Some(items) = value.as_array() {
-                return items.clone();
+    if let Some(state) = app.try_state::<AppState>() {
+        if let (Some(stamp), Ok(cache)) = (file_stamp(&path), state.chats_cache.lock()) {
+            if let Some((cached_stamp, chats)) = cache.as_ref() {
+                if *cached_stamp == stamp {
+                    return chats.clone();
+                }
             }
         }
     }
-    Vec::new()
+    let mut result = Vec::new();
+    if let Ok(text) = fs::read_to_string(&path) {
+        if let Ok(value) = serde_json::from_str::<Value>(&text) {
+            if let Some(items) = value.get("chats").and_then(Value::as_array) {
+                result = items.clone();
+            } else if let Some(items) = value.as_array() {
+                result = items.clone();
+            }
+        }
+    }
+    if let Some(state) = app.try_state::<AppState>() {
+        if let (Some(stamp), Ok(mut cache)) = (file_stamp(&path), state.chats_cache.lock()) {
+            *cache = Some((stamp, result.clone()));
+        }
+    }
+    result
 }
 
 fn write_chats(app: &AppHandle, chats: &[Value]) -> Result<(), String> {
@@ -486,7 +519,13 @@ fn write_chats(app: &AppHandle, chats: &[Value]) -> Result<(), String> {
     }
     let text = serde_json::to_string_pretty(&json!({ "chats": chats }))
         .map_err(|error| format!("Ошибка JSON: {error}"))?;
-    fs::write(&path, text).map_err(|error| format!("Не удалось сохранить chats.json: {error}"))
+    fs::write(&path, text).map_err(|error| format!("Не удалось сохранить chats.json: {error}"))?;
+    if let Some(state) = app.try_state::<AppState>() {
+        if let (Some(stamp), Ok(mut cache)) = (file_stamp(&path), state.chats_cache.lock()) {
+            *cache = Some((stamp, chats.to_vec()));
+        }
+    }
+    Ok(())
 }
 
 fn normalize_chat_value(raw: &Value) -> Option<Value> {
@@ -553,8 +592,17 @@ fn sanitize_for_disk(cfg: &mut Value) {
 }
 
 fn read_config(app: &AppHandle) -> Value {
-    let mut value = default_config();
     let path = config_path(app);
+    if let Some(state) = app.try_state::<AppState>() {
+        if let (Some(stamp), Ok(cache)) = (file_stamp(&path), state.config_cache.lock()) {
+            if let Some((cached_stamp, cached)) = cache.as_ref() {
+                if *cached_stamp == stamp {
+                    return cached.clone();
+                }
+            }
+        }
+    }
+    let mut value = default_config();
     if let Ok(text) = fs::read_to_string(&path) {
         if let Ok(loaded) = serde_json::from_str::<Value>(&text) {
             if loaded.is_object() {
@@ -563,6 +611,11 @@ fn read_config(app: &AppHandle) -> Value {
         }
     }
     normalize_config(&mut value);
+    if let Some(state) = app.try_state::<AppState>() {
+        if let (Some(stamp), Ok(mut cache)) = (file_stamp(&path), state.config_cache.lock()) {
+            *cache = Some((stamp, value.clone()));
+        }
+    }
     value
 }
 
@@ -576,7 +629,14 @@ fn write_config(app: &AppHandle, cfg: &Value) -> Result<(), String> {
     }
     let text =
         serde_json::to_string_pretty(&value).map_err(|error| format!("Ошибка JSON: {error}"))?;
-    fs::write(&path, text).map_err(|error| format!("Не удалось сохранить config.json: {error}"))
+    fs::write(&path, text).map_err(|error| format!("Не удалось сохранить config.json: {error}"))?;
+    // Кэш обновляем записанным (уже очищенным от ключа) значением — секрета в нём нет.
+    if let Some(state) = app.try_state::<AppState>() {
+        if let Ok(mut cache) = state.config_cache.lock() {
+            *cache = file_stamp(&path).map(|stamp| (stamp, value));
+        }
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -1134,10 +1194,16 @@ async fn chat_completion(
         format!("{base_url}/chat/completions")
     };
 
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(90))
-        .build()
-        .map_err(|error| format!("Не удалось создать HTTP-клиент: {error}"))?;
+    // Один клиент на процесс: раньше новый Client на каждый запрос = новые TLS-рукопожатия
+    // и ноль переиспользования соединений (плюс второй запрос на заголовок диалога).
+    static HTTP_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    let client = HTTP_CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .timeout(Duration::from_secs(90))
+            .pool_idle_timeout(Duration::from_secs(90))
+            .build()
+            .expect("HTTP-клиент всегда собирается на чистом builder")
+    });
 
     let response = client
         .post(&endpoint)
@@ -1442,15 +1508,15 @@ fn monitor_work_area(window: &WebviewWindow) -> Option<(i32, i32, u32, u32)> {
 }
 
 fn overlay_dimensions_for(agent: &Value) -> (u32, u32, u32, u32) {
+    // Поля окна заметно урезаны (было 0.40/0.40/0.34): окно оверлея — это WebView2-прямоугольник,
+    // и каждое лишнее поле было мёртвой зоной. Точную кликабельность теперь даёт оконный регион
+    // по силуэту (см. set_window_region), а полям остаётся только запас на тень, лампочку сверху
+    // (52px + запас) и качание спрайта при перетаскивании.
     let size = agent.get("size").and_then(Value::as_i64).unwrap_or(160).clamp(80, 350) as u32;
-    let side = ((size as f64) * 0.40).round() as u32;
-    let top = ((size as f64) * 0.40).round() as u32;
-    let bottom = ((size as f64) * 0.34).round() as u32;
-    (size, side.max(48), top.max(58), bottom.max(36))
-}
-
-fn overlay_dimensions(cfg: &Value) -> (u32, u32, u32, u32) {
-    overlay_dimensions_for(&agent_character_value(cfg, "main"))
+    let side = ((size as f64) * 0.25).round() as u32;
+    let top = ((size as f64) * 0.36).round() as u32;
+    let bottom = ((size as f64) * 0.18).round() as u32;
+    (size, side.max(32), top.max(64), bottom.max(24))
 }
 
 fn overlay_label(instance_id: &str) -> String { format!("ov-{instance_id}") }
@@ -1471,7 +1537,16 @@ fn apply_geometry_for(app: &AppHandle, instance_id: &str) -> Result<OverlayMetri
     let scale = overlay.scale_factor().unwrap_or(1.0);
     let physical_width = ((width as f64) * scale).round().max(1.0) as u32;
     let physical_height = ((height as f64) * scale).round().max(1.0) as u32;
-    overlay.set_size(PhysicalSize::new(physical_width, physical_height)).map_err(|error| format!("Не удалось изменить размер окна: {error}"))?;
+    // Не дёргаем размер/позицию, если они уже такие: apply_geometry приходит на каждый
+    // config-changed (слайдеры хаба), а лишний set_size/set_position = пересоздание WebView2
+    // области, серия Moved-событий и перерасчёт чата впустую.
+    let same_size = overlay
+        .outer_size()
+        .map(|s| s.width == physical_width && s.height == physical_height)
+        .unwrap_or(false);
+    if !same_size {
+        overlay.set_size(PhysicalSize::new(physical_width, physical_height)).map_err(|error| format!("Не удалось изменить размер окна: {error}"))?;
+    }
     let saved_x = character.get("pos_x").and_then(Value::as_i64);
     let saved_y = character.get("pos_y").and_then(Value::as_i64);
     let (mut x, mut y) = match (saved_x, saved_y) {
@@ -1492,7 +1567,13 @@ fn apply_geometry_for(app: &AppHandle, instance_id: &str) -> Result<OverlayMetri
         x = x.clamp(min_x, max_x);
         y = y.clamp(min_y, max_y);
     }
-    overlay.set_position(PhysicalPosition::new(x, y)).map_err(|error| format!("Не удалось переместить окно: {error}"))?;
+    let same_pos = overlay
+        .outer_position()
+        .map(|p| p.x == x && p.y == y)
+        .unwrap_or(false);
+    if !same_pos {
+        overlay.set_position(PhysicalPosition::new(x, y)).map_err(|error| format!("Не удалось переместить окно: {error}"))?;
+    }
     // Кэшируем HWND и позицию для hit-test сабкласса (WM_NCHITTEST читает статичный реестр).
     {
         let mut sync_data: Option<(isize, i32, i32, Option<(i32, i32, i32, i32)>, bool)> = None;
@@ -1509,8 +1590,8 @@ fn apply_geometry_for(app: &AppHandle, instance_id: &str) -> Result<OverlayMetri
             sync_data = st.hwnd.map(|h| (h, st.win_x, st.win_y, st.hitbox, st.held));
         }
         if let Some((hwnd, wx, wy, hb, held_flag)) = sync_data {
-            install_hit_test_subclass(hwnd);
-            sync_hitbox_registry(hwnd, wx, wy, hb, held_flag);
+            install_hit_test_subclass(hwnd, true);
+            sync_hitbox_family(hwnd, wx, wy, hb, held_flag);
         }
     }
     let _ = position_chat_for(app, instance_id);
@@ -1523,12 +1604,13 @@ fn apply_geometry_for(app: &AppHandle, instance_id: &str) -> Result<OverlayMetri
     })
 }
 
-fn apply_geometry(app: &AppHandle) -> Result<OverlayMetrics, String> {
-    apply_geometry_for(app, "main")
-}
-
 fn position_chat_for(app: &AppHandle, instance_id: &str) -> Result<(), String> {
     let chat = match app.get_webview_window(&chat_label(instance_id)) { Some(w) => w, None => return Ok(()) };
+    // Скрытый чат не двигаем: on_window_event(Moved) стреляет на каждый кадр драга/полёта,
+    // а внутри был read_config с диска. Позиция обновится в show_chat_for прямо перед показом.
+    if !chat.is_visible().unwrap_or(false) {
+        return Ok(());
+    }
     let overlay = match app.get_webview_window(&overlay_label(instance_id)) { Some(w) => w, None => return Ok(()) };
     let overlay_position = overlay.outer_position().map_err(|error| format!("Позиция оверлея недоступна: {error}"))?;
     let chat_size = chat.outer_size().map_err(|error| format!("Размер чата недоступен: {error}"))?;
@@ -1565,10 +1647,6 @@ fn position_chat_for(app: &AppHandle, instance_id: &str) -> Result<(), String> {
     chat.set_position(PhysicalPosition::new(x, y)).map_err(|error| format!("Не удалось позиционировать чат: {error}"))
 }
 
-fn position_chat_impl(app: &AppHandle) -> Result<(), String> {
-    position_chat_for(app, "main")
-}
-
 #[tauri::command]
 fn apply_overlay_geometry(app: AppHandle, instance_id: Option<String>) -> Result<OverlayMetrics, String> {
     apply_geometry_for(&app, &resolve_agent_id(instance_id))
@@ -1590,8 +1668,9 @@ fn set_sprite_metrics(
 }
 
 /// Хитбокс текущего спрайта в физических px от левого верха окна оверлея.
-/// Фоновый поток (start_hit_test_watcher) по этому прямоугольнику решает,
-/// пропускать ли клики сквозь окно дальше (SetWindowRgn) или оставить окно активным.
+/// Сабкласс WM_NCHITTEST и фоновый WS_EX_TRANSPARENT-watcher по этому прямоугольнику
+/// решают, пропускать ли клики сквозь окно дальше или оставить окно активным.
+/// Точную геометрию дополнительно задаёт оконный регион (set_window_region).
 #[tauri::command]
 fn set_hitbox_metrics(
     state: tauri::State<'_, AppState>,
@@ -1624,14 +1703,21 @@ fn set_hitbox_metrics(
         st.hwnd.map(|h| (h, st.win_x, st.win_y, st.hitbox, st.held))
     };
     if let Some((hwnd, wx, wy, hb, held_flag)) = sync_data {
-        install_hit_test_subclass(hwnd);
-        sync_hitbox_registry(hwnd, wx, wy, hb, held_flag);
+        // Без перебора детей: известные дети уже в family_children (watcher/геометрия их нашли).
+        install_hit_test_subclass(hwnd, false);
+        sync_hitbox_family(hwnd, wx, wy, hb, held_flag);
     }
     Ok(())
 }
 
 // ---------------------------------------------------------------------------
-// Hit-test оверлеев на уровне Win32 через WM_NCHITTEST (главный фикс «невидимого прямоугольника»)
+// Hit-test оверлеев на уровне Win32: регион по силуэту + WM_NCHITTEST + WS_EX_TRANSPARENT.
+// Почему протекали клики раньше: сабкласс и WS_EX_TRANSPARENT ставились только на родительское
+// окно Tauri, а клики принимает дочернее окно WebView2 (Chrome_WidgetWin) — WindowFromPoint
+// находит ребёнка раньше, и родительские хит-тесты для этих кликов не вызываются вовсе.
+// Итог: (A) SetWindowRgn по силуэту спрайта — ОС мгновенно режет всё вне силуэта;
+// (B) сабкласс WM_NCHITTEST на родителе И детях; (C) WS_EX_TRANSPARENT на всей семье окон
+// по курсору — закрывает прозрачные промежутки внутри силуэта. Подробнее — у функций ниже.
 //
 // CSS pointer-events:none НЕ работает для прозрачных окон Tauri/WebView2 на Windows:
 // ОС отдаёт клик окну по его прямоугольному frame, тело страницы при этом клика не видит.
@@ -1664,6 +1750,46 @@ fn installed_hwnds() -> &'static std::sync::Mutex<std::collections::HashSet<isiz
     INSTALLED.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
 }
 
+/// Родительское окно -> дочерние (WebView2-виджеты). Нужно, чтобы (1) ставить сабкласс и
+/// WS_EX_TRANSPARENT именно на детей, (2) чистить реестры по всей семье при остановке:
+/// после Destroyed дети уже не перебрать, а HWND может достаться новому окну.
+#[cfg(windows)]
+fn family_children() -> &'static std::sync::Mutex<std::collections::HashMap<isize, Vec<isize>>> {
+    static FAMILY: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<isize, Vec<isize>>>> = std::sync::OnceLock::new();
+    FAMILY.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+#[cfg(windows)]
+fn enum_child_hwnds(parent: isize) -> Vec<isize> {
+    use std::ffi::c_void;
+    use windows::Win32::Foundation::{HWND, LPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::EnumChildWindows;
+
+    unsafe extern "system" fn collect(hwnd: HWND, lparam: LPARAM) -> windows::core::BOOL {
+        let out = lparam.0 as *mut Vec<isize>;
+        if !out.is_null() {
+            (*out).push(hwnd.0 as isize);
+        }
+        windows::core::BOOL(1)
+    }
+
+    if parent == 0 {
+        return Vec::new();
+    }
+    let mut out: Vec<isize> = Vec::new();
+    let _ = unsafe {
+        EnumChildWindows(
+            Some(HWND(parent as *mut c_void)),
+            Some(collect),
+            LPARAM(&mut out as *mut Vec<isize> as isize),
+        )
+    };
+    out
+}
+
+#[cfg(not(windows))]
+fn enum_child_hwnds(_parent: isize) -> Vec<isize> { Vec::new() }
+
 #[cfg(windows)]
 fn sync_hitbox_registry(hwnd: isize, win_x: i32, win_y: i32, hitbox: Option<(i32, i32, i32, i32)>, held: bool) {
     if hwnd == 0 {
@@ -1677,8 +1803,28 @@ fn sync_hitbox_registry(hwnd: isize, win_x: i32, win_y: i32, hitbox: Option<(i32
 #[cfg(not(windows))]
 fn sync_hitbox_registry(_hwnd: isize, _win_x: i32, _win_y: i32, _hitbox: Option<(i32, i32, i32, i32)>, _held: bool) {}
 
+/// Синхронизирует реестр хитбокса на родителя и всех известных детей (WebView2-виджеты).
+/// Дети, найденные перебором, запоминаются в family_children для последующих синхов-без-перебора.
 #[cfg(windows)]
-fn install_hit_test_subclass(hwnd: isize) {
+fn sync_hitbox_family(parent: isize, win_x: i32, win_y: i32, hitbox: Option<(i32, i32, i32, i32)>, held: bool) {
+    sync_hitbox_registry(parent, win_x, win_y, hitbox, held);
+    let children: Vec<isize> = family_children()
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&parent).cloned())
+        .unwrap_or_default();
+    for child in children {
+        if child != parent {
+            sync_hitbox_registry(child, win_x, win_y, hitbox, held);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn sync_hitbox_family(_parent: isize, _win_x: i32, _win_y: i32, _hitbox: Option<(i32, i32, i32, i32)>, _held: bool) {}
+
+#[cfg(windows)]
+fn subclass_one(hwnd: isize) {
     use std::ffi::c_void;
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::{SetWindowLongPtrW, GWLP_WNDPROC};
@@ -1699,22 +1845,57 @@ fn install_hit_test_subclass(hwnd: isize) {
     }
 }
 
+/// Ставит сабкласс на родителя и (если enumerate_children) на всех текущих детей.
+/// enumerate=true — в моменты создания/геометрии окна; в hot-path (каждый set_hitbox_metrics
+/// в драге) перебор детей не нужен: известные дети уже в family_children.
+#[cfg(windows)]
+fn install_hit_test_subclass(hwnd: isize, enumerate_children: bool) {
+    if hwnd == 0 {
+        return;
+    }
+    subclass_one(hwnd);
+    if enumerate_children {
+        let children = enum_child_hwnds(hwnd);
+        if !children.is_empty() {
+            if let Ok(mut map) = family_children().lock() {
+                map.insert(hwnd, children.clone());
+            }
+            for child in children {
+                subclass_one(child);
+            }
+        }
+    }
+}
+
 #[cfg(not(windows))]
-fn install_hit_test_subclass(_hwnd: isize) {}
+fn install_hit_test_subclass(_hwnd: isize, _enumerate_children: bool) {}
 
 #[cfg(windows)]
 fn cleanup_hit_test_subclass(hwnd: isize) {
     if hwnd == 0 {
         return;
     }
-    if let Ok(mut set) = installed_hwnds().lock() {
-        set.remove(&hwnd);
+    // Сначала чистим по сохранённому списку семьи (после Destroyed перебрать уже нечего),
+    // затем пробуем перебрать живых детей на случай, если список устарел.
+    let mut targets: Vec<isize> = vec![hwnd];
+    if let Ok(mut map) = family_children().lock() {
+        if let Some(children) = map.remove(&hwnd) {
+            targets.extend(children);
+        }
     }
-    if let Ok(mut map) = prev_procs().lock() {
-        map.remove(&hwnd);
-    }
-    if let Ok(mut map) = hitbox_registry().lock() {
-        map.remove(&hwnd);
+    targets.extend(enum_child_hwnds(hwnd));
+    targets.sort_unstable();
+    targets.dedup();
+    for target in targets {
+        if let Ok(mut set) = installed_hwnds().lock() {
+            set.remove(&target);
+        }
+        if let Ok(mut map) = prev_procs().lock() {
+            map.remove(&target);
+        }
+        if let Ok(mut map) = hitbox_registry().lock() {
+            map.remove(&target);
+        }
     }
 }
 
@@ -1742,7 +1923,20 @@ unsafe extern "system" fn hit_test_wndproc(
                 // WM_NCHITTEST: lParam — экранные координаты, упакованные в 16-битные знаковые поля.
                 let sx = ((lparam.0 & 0xFFFF) as u16) as i16 as i32;
                 let sy = (((lparam.0 >> 16) & 0xFFFF) as u16) as i16 as i32;
-                let inside = sx >= win_x + hl && sx < win_x + hr && sy >= win_y + ht && sy < win_y + hb;
+                // Живой GetWindowRect этого окна (процедура исполняется в потоке владельца окна):
+                // закэшированные win_x/win_y от JS отставали в драге и для детей вообще не годились.
+                // Для WebView2-ребёнка, заполняющего клиент, его левый верх совпадает с родителем.
+                let (ox, oy) = {
+                    use windows::Win32::Foundation::RECT;
+                    use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+                    let mut rect = RECT::default();
+                    if unsafe { GetWindowRect(hwnd, &mut rect) }.is_ok() {
+                        (rect.left, rect.top)
+                    } else {
+                        (win_x, win_y)
+                    }
+                };
+                let inside = sx >= ox + hl && sx < ox + hr && sy >= oy + ht && sy < oy + hb;
                 if !inside {
                     // HTTRANSPARENT: клик проходит сквозь окно, окно при этом остаётся видимым.
                     return LRESULT(-1);
@@ -1786,12 +1980,14 @@ fn start_hit_test_watcher(app: AppHandle) {
     std::thread::spawn(move || {
         use std::ffi::c_void;
         use windows::Win32::Foundation::{HWND, POINT};
+        use windows::Win32::Foundation::RECT;
         use windows::Win32::UI::WindowsAndMessaging::{
-            GetCursorPos, GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE,
+            GetCursorPos, GetWindowLongPtrW, GetWindowRect, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE,
             SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WS_EX_TRANSPARENT,
         };
 
-        let mut last_interactive: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
+        // Ключ — HWND родителя (isize), без клонирования String-ключей инстансов на каждый тик.
+        let mut last_interactive: std::collections::HashMap<isize, bool> = std::collections::HashMap::new();
 
         loop {
             std::thread::sleep(Duration::from_millis(33));
@@ -1801,52 +1997,74 @@ fn start_hit_test_watcher(app: AppHandle) {
                 continue;
             }
 
-            let snapshot: Vec<(String, Option<(i32, i32, i32, i32)>, Option<isize>, i32, i32, bool)> = {
+            // Снимок без String-клонов: (hwnd, хитбокс, закэшированная позиция-фолбэк, held).
+            let snapshot: Vec<(isize, Option<(i32, i32, i32, i32)>, i32, i32, bool)> = {
                 let state = app.state::<AppState>();
                 let Ok(map) = state.instances.lock() else { continue };
-                map.iter()
-                    .map(|(id, st)| (id.clone(), st.hitbox, st.hwnd, st.win_x, st.win_y, st.held))
+                map.values()
+                    .filter_map(|st| st.hwnd.filter(|h| *h != 0).map(|h| (h, st.hitbox, st.win_x, st.win_y, st.held)))
                     .collect()
             };
 
-            last_interactive.retain(|id, _| snapshot.iter().any(|(sid, _, _, _, _, _)| sid == id));
+            last_interactive.retain(|hwnd, _| snapshot.iter().any(|(h, _, _, _, _)| h == hwnd));
 
-            for (id, hitbox, hwnd_val, win_x, win_y, held) in snapshot {
-                let Some(hwnd_isize) = hwnd_val else { continue };
-                if hwnd_isize == 0 {
-                    continue;
-                }
-                let hwnd = HWND(hwnd_isize as *mut c_void);
-
-                // Хитбокса ещё нет (метрики не приехали) — не трогаем стиль, окно как обычно.
-                let Some((hl, ht, hr, hb)) = hitbox else { continue };
-                let inside = cursor.x >= win_x + hl
-                    && cursor.x < win_x + hr
-                    && cursor.y >= win_y + ht
-                    && cursor.y < win_y + hb;
+            for (parent_isize, hitbox, cached_x, cached_y, held) in snapshot {
+                // Живая позиция окна прямым Win32 (не Tauri API — deadlock'а старта это не возвращает):
+                // закэшированная от JS позиция отставала в драге на десятки мс и давала неверную зону.
+                let (win_x, win_y) = {
+                    let parent = HWND(parent_isize as *mut c_void);
+                    let mut rect = RECT::default();
+                    if unsafe { GetWindowRect(parent, &mut rect) }.is_ok() {
+                        (rect.left, rect.top)
+                    } else {
+                        (cached_x, cached_y)
+                    }
+                };
+                // Хитбокса ещё нет (метрики не приехали) — окно полностью прозрачно для мыши:
+                // раньше тут был `continue`, и окно до первого замера блокировало весь прямоугольник.
+                let inside = match hitbox {
+                    Some((hl, ht, hr, hb)) => {
+                        cursor.x >= win_x + hl && cursor.x < win_x + hr && cursor.y >= win_y + ht && cursor.y < win_y + hb
+                    }
+                    None => false,
+                };
                 let interactive = held || inside;
 
-                if last_interactive.get(&id).copied() == Some(interactive) {
+                if last_interactive.get(&parent_isize).copied() == Some(interactive) {
                     continue;
                 }
-                unsafe {
-                    let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-                    let bit = WS_EX_TRANSPARENT.0 as isize;
-                    let new_style = if interactive { style & !bit } else { style | bit };
-                    if new_style != style {
-                        let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, new_style);
-                        let _ = SetWindowPos(
-                            hwnd,
-                            None,
-                            0,
-                            0,
-                            0,
-                            0,
-                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-                        );
+                // КРИТИЧНО: стиль ставим на родителя И на всех детей (WebView2-виджеты).
+                // WS_EX_TRANSPARENT только на родителе не прозрачит ребёнка, а именно ребёнок
+                // принимает клики — это и была причина «мёртвой зоны» вокруг персонажа.
+                let mut targets: Vec<isize> = vec![parent_isize];
+                targets.extend(enum_child_hwnds(parent_isize));
+                // Заодно запоминаем детей: сабкласс WM_NCHITTEST на них при следующем install.
+                if targets.len() > 1 {
+                    if let Ok(mut map) = family_children().lock() {
+                        map.insert(parent_isize, targets[1..].to_vec());
                     }
                 }
-                last_interactive.insert(id, interactive);
+                for target in targets {
+                    let hwnd = HWND(target as *mut c_void);
+                    unsafe {
+                        let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+                        let bit = WS_EX_TRANSPARENT.0 as isize;
+                        let new_style = if interactive { style & !bit } else { style | bit };
+                        if new_style != style {
+                            let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, new_style);
+                            let _ = SetWindowPos(
+                                hwnd,
+                                None,
+                                0,
+                                0,
+                                0,
+                                0,
+                                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                            );
+                        }
+                    }
+                }
+                last_interactive.insert(parent_isize, interactive);
             }
         }
     });
@@ -1855,6 +2073,94 @@ fn start_hit_test_watcher(app: AppHandle) {
 #[cfg(not(windows))]
 fn start_hit_test_watcher(app: AppHandle) {
     let _ = app;
+}
+
+// ---------------------------------------------------------------------------
+// Оконный регион по силуэту спрайта (слой A хит-теста).
+// SetWindowRgn — единственный механизм, который ОС применяет безусловно: всё вне
+// региона не рисуется И не принимает клики, регион едет вместе с окном. Прямоугольники
+// присылает оверлей (силуэт по альфе с паддингом под тень + прямоугольник лампочки,
+// либо расширенный bbox в драге/полёте). Пустой список = снять регион (всё окно).
+// ---------------------------------------------------------------------------
+
+#[cfg(windows)]
+fn apply_window_region(hwnd_isize: isize, rects: &[(i32, i32, i32, i32)]) {
+    use std::ffi::c_void;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, SetWindowRgn, RGN_OR, HRGN};
+
+    if hwnd_isize == 0 {
+        return;
+    }
+    let hwnd = HWND(hwnd_isize as *mut c_void);
+    if rects.is_empty() {
+        let _ = unsafe { SetWindowRgn(hwnd, None, true) };
+        return;
+    }
+    unsafe {
+        let mut iter = rects.iter();
+        let first = *iter.next().unwrap_or(&(0, 0, 0, 0));
+        let mut combined = CreateRectRgn(first.0, first.1, first.2, first.3);
+        if combined.is_invalid() {
+            return;
+        }
+        for (l, t, r, b) in iter {
+            let part = CreateRectRgn(*l, *t, *r, *b);
+            if part.is_invalid() {
+                continue;
+            }
+            let merged: HRGN = CreateRectRgn(0, 0, 0, 0);
+            if merged.is_invalid() {
+                let _ = windows::Win32::Graphics::Gdi::DeleteObject(part.into());
+                continue;
+            }
+            let _ = CombineRgn(Some(merged), Some(combined), Some(part), RGN_OR);
+            let _ = windows::Win32::Graphics::Gdi::DeleteObject(combined.into());
+            let _ = windows::Win32::Graphics::Gdi::DeleteObject(part.into());
+            combined = merged;
+        }
+        // SetWindowRgn забирает владение регионом при успехе (bRedraw=true перерисовывает окно).
+        let _ = SetWindowRgn(hwnd, Some(combined), true);
+    }
+}
+
+#[cfg(not(windows))]
+fn apply_window_region(_hwnd: isize, _rects: &[(i32, i32, i32, i32)]) {}
+
+#[tauri::command]
+fn set_window_region(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    instance_id: Option<String>,
+    rects: Vec<(i32, i32, i32, i32)>,
+) -> Result<(), String> {
+    let instance_id = resolve_agent_id(instance_id);
+    let cleaned: Vec<(i32, i32, i32, i32)> = rects
+        .into_iter()
+        .filter(|(l, t, r, b)| r > l && b > t)
+        .collect();
+    let hwnd_opt: Option<isize> = {
+        let Ok(mut map) = state.instances.lock() else { return Ok(()) };
+        let st = map.entry(instance_id.clone()).or_default();
+        // Дедупликация:(region не пересоздаём, если прямоугольники те же)
+        if st.region_rects == cleaned {
+            return Ok(());
+        }
+        st.region_rects = cleaned.clone();
+        if st.hwnd.is_none() {
+            #[cfg(windows)]
+            if let Some(win) = app.get_webview_window(&overlay_label(&instance_id)) {
+                if let Ok(h) = win.hwnd() {
+                    st.hwnd = Some(h.0 as isize);
+                }
+            }
+        }
+        st.hwnd
+    };
+    if let Some(hwnd) = hwnd_opt {
+        apply_window_region(hwnd, &cleaned);
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -1936,7 +2242,7 @@ fn ensure_instance_windows(app: &AppHandle, instance_id: &str) -> Result<(Webvie
         if let Ok(mut map) = app.state::<AppState>().instances.lock() {
             map.entry(instance_id.to_string()).or_default().hwnd = Some(overlay_hwnd_isize);
         }
-        install_hit_test_subclass(overlay_hwnd_isize);
+        install_hit_test_subclass(overlay_hwnd_isize, true);
     }
     // Следим за движением оверлея этого инстанса, чтобы чат ехал следом; при уничтожении окна
     // чистим статичный реестр сабкласса (HWND может быть переиспользован следующим окном).
@@ -1980,6 +2286,18 @@ fn launch_instance_impl(app: &AppHandle, agent_id: &str, hide_hub: bool) -> Resu
 
 fn stop_instance_impl(app: &AppHandle, instance_id: &str) -> Result<(), String> {
     let instance_id = sanitize_plain_id(instance_id).ok_or_else(|| "Некорректный id инстанса".to_string())?;
+    // Реестры хит-теста чистим ДО close: потом детей не перебрать, а значения HWND
+    // Windows отдаст следующим окнам, и «установленный» сабкласс будет ложным.
+    #[cfg(windows)]
+    {
+        let hwnd_known = app
+            .try_state::<AppState>()
+            .and_then(|state| state.instances.lock().ok().and_then(|m| m.get(&instance_id).and_then(|s| s.hwnd)))
+            .unwrap_or(0);
+        if hwnd_known != 0 {
+            cleanup_hit_test_subclass(hwnd_known);
+        }
+    }
     if let Some(state) = app.try_state::<AppState>() {
         if let Ok(mut map) = state.instances.lock() { map.remove(&instance_id); }
     }
@@ -2028,10 +2346,6 @@ fn toggle_overlay_impl(app: &AppHandle) {
     }
 }
 
-fn show_chat_impl(app: &AppHandle) -> Result<(), String> {
-    show_chat_for(app, &primary_instance_id(app))
-}
-
 fn show_chat_for(app: &AppHandle, instance_id: &str) -> Result<(), String> {
     let instance_id = sanitize_plain_id(instance_id).unwrap_or_else(|| "main".to_string());
     let (_overlay, chat) = ensure_instance_windows(app, &instance_id)?;
@@ -2041,10 +2355,6 @@ fn show_chat_for(app: &AppHandle, instance_id: &str) -> Result<(), String> {
     let _ = position_chat_for(app, &instance_id);
     let _ = chat.set_focus();
     Ok(())
-}
-
-fn toggle_chat_impl(app: &AppHandle) -> Result<(), String> {
-    toggle_chat_for(app, &primary_instance_id(app))
 }
 
 fn toggle_chat_for(app: &AppHandle, instance_id: &str) -> Result<(), String> {
@@ -2240,6 +2550,7 @@ pub fn run() {
             apply_overlay_geometry,
             set_sprite_metrics,
             set_hitbox_metrics,
+            set_window_region,
             save_position,
             launch_pet,
             launch_agent,
@@ -2272,8 +2583,9 @@ pub fn run() {
                 state.clipboard_last.clone(),
             );
             // main-окна из tauri.conf.json остаются совместимым fallback-стартом.
-            // Hit-test у оверлеев — WM_NCHITTEST сабкласс, ставится при создании каждого окна;
-            // фоновых потоков хит-теста больше нет.
+            // Hit-test оверлеев — три слоя (регион по силуэту + сабкласс на семье окон +
+            // WS_EX_TRANSPARENT watcher); см. блок Hit-test выше. Watcher стартует после
+            // создания окон — он работает только с кэшем и прямым Win32, без Tauri API.
             let _ = ensure_instance_windows(app.handle(), "main");
             let _ = apply_geometry_for(app.handle(), "main");
             start_hit_test_watcher(app.handle().clone());

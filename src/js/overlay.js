@@ -69,6 +69,7 @@ let lastSetX = null;
 let lastSetY = null;
 let lastFrameTime = performance.now();
 let rafId = null;
+let lastTransform = "";
 
 let bulbTimer = null;
 let bulbText = "";
@@ -218,8 +219,9 @@ function applyMetrics(m) {
   root.style.setProperty("--pad-side", `${m.side}px`);
   root.style.setProperty("--pad-top", `${m.top}px`);
   root.style.setProperty("--pad-bottom", `${m.bottom}px`);
-  // Размер окна изменился — хитбокс в Rust нужно переотправить (watcher подхватит на следующем тике).
+  // Размер окна изменился — хитбокс и регион в Rust нужно переслать (watcher подхватит на следующем тике).
   lastReportedHitboxKey = "";
+  lastRegionKey = "";
   reportHitboxToRust();
 }
 
@@ -243,7 +245,7 @@ async function renderEmotion(emotion) {
 async function measureHitbox(emotion) {
   // Кэш по эмоции: картинки не меняются внутри сессии без config-changed.
   if (hitboxCache.has(emotion)) return hitboxCache.get(emotion);
-  const fallback = { box: { left: 0, top: FALLBACK_TOP_RATIO, right: 1, bottom: SPRITE_BOTTOM_RATIO }, aspect: 1 };
+  const fallback = { box: { left: 0, top: FALLBACK_TOP_RATIO, right: 1, bottom: SPRITE_BOTTOM_RATIO }, aspect: 1, rowRuns: null, sampleW: 0, sampleH: 0, hasCustomCrop: false };
   let result = fallback;
   try {
     const data = await getEmotionImage(emotion);
@@ -261,15 +263,27 @@ async function measureHitbox(emotion) {
         cctx.drawImage(img, 0, 0, cw, ch);
         const { data: px } = cctx.getImageData(0, 0, cw, ch);
         let minX = cw, maxX = -1, minY = ch, maxY = -1;
+        // Прогоны непрозрачных пикселей по каждой строке сэмпла — из них собирается
+        // оконный регион по силуэту (set_window_region). Один bbox оставлял мёртвыми
+        // углы и промежутки между рукой/ногой/телом внутри прямоугольника картинки.
+        const rowRuns = new Array(ch);
         for (let y = 0; y < ch; y++) {
+          const runs = [];
+          let runStart = -1;
           for (let x = 0; x < cw; x++) {
             if (px[(y * cw + x) * 4 + 3] > HITBOX_ALPHA_THRESHOLD) {
               if (x < minX) minX = x;
               if (x > maxX) maxX = x;
               if (y < minY) minY = y;
               if (y > maxY) maxY = y;
+              if (runStart < 0) runStart = x;
+            } else if (runStart >= 0) {
+              runs.push([runStart, x]);
+              runStart = -1;
             }
           }
+          if (runStart >= 0) runs.push([runStart, cw]);
+          rowRuns[y] = runs;
         }
         if (maxX >= minX && maxY >= minY) {
           result = {
@@ -280,24 +294,33 @@ async function measureHitbox(emotion) {
               bottom: (maxY + 1) / ch,
             },
             aspect: nw / nh,
+            rowRuns,
+            sampleW: cw,
+            sampleH: ch,
+            hasCustomCrop: false,
           };
         } else {
-          result = { box: fallback.box, aspect: nw / nh };
+          result = { box: fallback.box, aspect: nw / nh, rowRuns, sampleW: cw, sampleH: ch, hasCustomCrop: false };
         }
       }
     }
   } catch {}
-  // Пользовательская обрезка из хаба перекрывает авто-замер.
+  // Пользовательская обрезка из хаба перекрывает авто-замер: для неё регион — её bbox.
   const custom = getEmotionHitbox(config, INSTANCE_ID, emotion);
-  if (custom) result = { ...result, box: custom };
+  if (custom) result = { ...result, box: custom, hasCustomCrop: true };
   hitboxCache.set(emotion, result);
   return result;
 }
 
+// Активный замер с прогонами (выставляется в reportSpriteMetrics рядом с activeHitbox).
+let activeMeasure = null;
+
 async function reportSpriteMetrics(emotion = currentEmotion) {
-  const { box, aspect } = await measureHitbox(emotion);
+  const measure = await measureHitbox(emotion);
+  const { box, aspect } = measure;
   activeHitbox = box;
   activeAspect = aspect || 1;
+  activeMeasure = measure;
   // Пол/потолок зависят от хитбокса текущей эмоции — пересчитываем сразу.
   if (workBounds && monitorBounds) {
     floorY = workBounds.y + workBounds.h - spriteBottomOffsetLogical();
@@ -314,21 +337,158 @@ async function reportSpriteMetrics(emotion = currentEmotion) {
 let lastReportedHitboxKey = "";
 let lastHitboxReportAt = 0;
 let hitboxHeld = false;
+let lastRegionKey = "";
+
+// Тень картинки в CSS сейчас drop-shadow(0 8px 10px): выступ ~10px по бокам, ~18px вниз, ~2px вверх.
+// Паддинги региона обязаны покрывать тень, иначе она обрежется границей окна.
+const REGION_PAD_X = 12;
+const REGION_PAD_TOP = 6;
+const REGION_PAD_BOTTOM = 20;
+
+function displayRectLogical() {
+  const aspect = activeAspect || 1;
+  const displayW = aspect < 1 ? metrics.size * aspect : metrics.size;
+  const displayH = aspect >= 1 ? metrics.size / Math.max(1, aspect) : metrics.size;
+  return {
+    x: metrics.side + (metrics.size - displayW) / 2,
+    y: metrics.top + (metrics.size - displayH) / 2,
+    w: displayW,
+    h: displayH,
+  };
+}
+
+function bulbRectLogical() {
+  // CSS: left = pad-side + pet-size/2 - 20px, top = pad-top - 52px, 40x40.
+  const cx = metrics.side + metrics.size / 2;
+  return { left: cx - 20, top: metrics.top - 52, right: cx + 20, bottom: metrics.top - 12 };
+}
+
+function clampRectToWindow(r) {
+  const w = metrics.width || (metrics.side * 2 + metrics.size);
+  const h = metrics.height || (metrics.top + metrics.size + metrics.bottom);
+  return [
+    Math.max(0, Math.floor(r[0])),
+    Math.max(0, Math.floor(r[1])),
+    Math.min(w, Math.ceil(r[2])),
+    Math.min(h, Math.ceil(r[3])),
+  ];
+}
+
+/** Прямоугольники оконного региона в logical px относительно левого верха окна. */
+function buildRegionRectsLogical() {
+  const disp = displayRectLogical();
+  const winW = metrics.width || metrics.side * 2 + metrics.size;
+  const winH = metrics.height || metrics.top + metrics.size + metrics.bottom;
+  const expanded = dragging || flying || Math.abs(angle) > 4;
+  let rects = [];
+
+  if (expanded) {
+    // Наклонённый спрайт не должен срезаться границей силуэта: берём объединение
+    // повёрнутого на ±38° (предел наклона в tick) и прямого прямоугольника картинки.
+    const pivotX = metrics.side + metrics.size / 2;
+    const pivotY = metrics.top + metrics.size * 0.15; // CSS transform-origin: 50% 15%
+    const corners = [
+      [disp.x, disp.y],
+      [disp.x + disp.w, disp.y],
+      [disp.x, disp.y + disp.h],
+      [disp.x + disp.w, disp.y + disp.h],
+    ];
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const deg of [-38, 0, 38]) {
+      const rad = (deg * Math.PI) / 180;
+      const cos = Math.cos(rad), sin = Math.sin(rad);
+      for (const [cx, cy] of corners) {
+        const dx = cx - pivotX, dy = cy - pivotY;
+        const rx = pivotX + dx * cos - dy * sin;
+        const ry = pivotY + dx * sin + dy * cos;
+        if (rx < minX) minX = rx;
+        if (ry < minY) minY = ry;
+        if (rx > maxX) maxX = rx;
+        if (ry > maxY) maxY = ry;
+      }
+    }
+    rects = [[minX - REGION_PAD_X, minY - REGION_PAD_TOP, maxX + REGION_PAD_X, maxY + REGION_PAD_BOTTOM]];
+  } else if (activeMeasure && activeMeasure.rowRuns && !activeMeasure.hasCustomCrop && activeMeasure.sampleW > 0) {
+    // Силуэт по альфе: полосы строк сэмпла, внутри полосы — все непрозрачные прогоны.
+    // Высота полосы растёт, пока число прямоугольников не уложится в разумный бюджет HRGN.
+    const { rowRuns, sampleW, sampleH } = activeMeasure;
+    const bandHeights = [3, 6, 12, 24, 48];
+    for (let bi = 0; bi < bandHeights.length; bi++) {
+      const band = bandHeights[bi];
+      const built = [];
+      for (let y0 = 0; y0 < sampleH; y0 += band) {
+        const y1 = Math.min(sampleH, y0 + band);
+        const topL = disp.y + (y0 / sampleH) * disp.h;
+        const botL = disp.y + (y1 / sampleH) * disp.h;
+        const isFirstBand = y0 === 0;
+        const isLastBand = y1 >= sampleH;
+        for (let y = y0; y < y1; y++) {
+          for (const [rx0, rx1] of rowRuns[y] || []) {
+            built.push([
+              disp.x + (rx0 / sampleW) * disp.w - REGION_PAD_X,
+              topL - (isFirstBand ? REGION_PAD_TOP : 2),
+              disp.x + (rx1 / sampleW) * disp.w + REGION_PAD_X,
+              botL + (isLastBand ? REGION_PAD_BOTTOM : 2),
+            ]);
+          }
+        }
+      }
+      rects = built;
+      if (built.length <= 220 || bi === bandHeights.length - 1) break;
+    }
+    if (!rects.length) {
+      // Альфа вся прозрачна (битая картинка) — падаем в bbox ниже.
+      const hb = spriteHitboxHorizontalLogical();
+      rects = [[hb.left - REGION_PAD_X, spriteHitboxTopLogical() - REGION_PAD_TOP, hb.right + REGION_PAD_X, spriteBottomOffsetLogical() + REGION_PAD_BOTTOM]];
+    }
+  } else {
+    // SVG / ручная обрезка / эмоция без растра: прямоугольник видимого хитбокса.
+    const hb = spriteHitboxHorizontalLogical();
+    rects = [[hb.left - REGION_PAD_X, spriteHitboxTopLogical() - REGION_PAD_TOP, hb.right + REGION_PAD_X, spriteBottomOffsetLogical() + REGION_PAD_BOTTOM]];
+  }
+
+  if (!bulb.hidden) {
+    const b = bulbRectLogical();
+    rects.push([b.left - 6, b.top - 6, b.right + 6, b.bottom + 6]);
+  }
+  void winW; void winH;
+  return rects.map(clampRectToWindow).filter((r) => r[2] > r[0] && r[3] > r[1]);
+}
+
+/** Шлёт оконный регион в Rust, только если он реально изменился (эмоция/размер/режим/лампочка). */
+function maybeReportRegion() {
+  const logical = buildRegionRectsLogical();
+  if (!logical.length) return;
+  const physical = logical.map((r) => r.map((v) => Math.round(v * scale)));
+  const key = physical.map((r) => r.join(",")).join(";");
+  if (key === lastRegionKey) return;
+  lastRegionKey = key;
+  invoke("set_window_region", { instanceId: INSTANCE_ID, rects: physical }).catch(() => {});
+}
+
 function reportHitboxToRust(force = false) {
   const now = performance.now();
   // Во время перетаскивания/полёта позиция меняется каждый кадр — шлём не чаще раза в 40 мс,
   // watcher опрашивает каждые 33 мс, лаг в один тик незаметен. Принудительно — по событиям.
+  // Регион при этом не зависит от позиции окна (он относительный) — maybeReportRegion сам
+  // отфильтрует неизменные значения по ключу, поэтому вызывается до троттлинга.
+  maybeReportRegion();
   if (!force && draggingOrFlying() && now - lastHitboxReportAt < 40) return;
   const hb = spriteHitboxHorizontalLogical();
   const top = spriteHitboxTopLogical();
   const bottom = spriteBottomOffsetLogical();
-  // Расширение под лампочку буфера: она сидит над хитбоксом (top-52px у кнопки 40px).
-  const bulbTop = Math.max(0, top - 58);
-  const bulbLeft = Math.max(0, hb.left + hb.width / 2 - 24);
-  const bulbRight = Math.min(metrics.width || hb.right + 24, hb.left + hb.width / 2 + 24);
-  const left = Math.round(Math.min(hb.left, bulbLeft) * scale);
-  const topPx = Math.round(Math.min(top, bulbTop) * scale);
-  const right = Math.round(Math.max(hb.right, bulbRight) * scale);
+  // Расширение под лампочку буфера — ТОЛЬКО когда она видна. Раньше расширение применялось
+  // всегда: невидимый столб 48x58 над головой навсегда оставался кликабельной мёртвой зоной.
+  let leftL = hb.left, topL = top, rightL = hb.right;
+  if (!bulb.hidden) {
+    const b = bulbRectLogical();
+    leftL = Math.min(leftL, b.left - 6);
+    topL = Math.min(topL, b.top - 6);
+    rightL = Math.max(rightL, b.right + 6);
+  }
+  const left = Math.round(leftL * scale);
+  const topPx = Math.round(topL * scale);
+  const right = Math.round(rightL * scale);
   const bottomPx = Math.round(bottom * scale);
   const winX = Math.round(posX * scale);
   const winY = Math.round(posY * scale);
@@ -363,8 +523,14 @@ async function setEmotion(emotion, autoResetMs = 2000) {
 
 function showBulb(text) {
   bulbText = text; bulb.hidden = false;
+  // Регион/хитбокс должны получить прямоугольник лампочки сразу при появлении...
+  reportHitboxToRust(true);
   clearTimeout(bulbTimer);
-  bulbTimer = setTimeout(() => { bulb.hidden = true; bulbText = ""; }, 5000);
+  bulbTimer = setTimeout(() => {
+    bulb.hidden = true; bulbText = "";
+    // ...и потерять его при скрытии, иначе над головой останется мёртвая зона.
+    reportHitboxToRust(true);
+  }, 5000);
 }
 
 function bindBulb() {
@@ -372,6 +538,7 @@ function bindBulb() {
     event.stopPropagation();
     const text = bulbText;
     bulb.hidden = true; bulbText = ""; clearTimeout(bulbTimer);
+    reportHitboxToRust(true);
     if (!text) return;
     try { await invoke("offer_clipboard", { text, instanceId: INSTANCE_ID }); } catch {}
   });
@@ -585,15 +752,24 @@ function tick(now) {
   }
 
   angle = clamp(angle + angularVelocity * dt, -48, 48);
-  rotator.style.transform = `rotate(${angle.toFixed(2)}deg)`;
+  const transform = `rotate(${angle.toFixed(2)}deg)`;
+  if (transform !== lastTransform) {
+    lastTransform = transform;
+    rotator.style.transform = transform;
+  }
 
   const settled = !dragging && !flying && Math.abs(angle) < 0.05 && Math.abs(angularVelocity) < 0.1;
   if (!settled) {
     rafId = requestAnimationFrame(tick);
   } else {
     angle = 0; angularVelocity = 0;
-    rotator.style.transform = "rotate(0deg)";
+    if (lastTransform !== "rotate(0deg)") {
+      lastTransform = "rotate(0deg)";
+      rotator.style.transform = "rotate(0deg)";
+    }
     rafId = null;
+    // Качели остановились — вернуть оконный регион с расширенного прямоугольника к силуэту.
+    reportHitboxToRust(true);
     if (landedAngryPending && !flying && !dragging) { /* land() уже обработал */ }
   }
 }
