@@ -96,7 +96,7 @@ describe("редактор белого списка", () => {
     const ok = await controller.add({ exe: "C:\\Windows\\System32\\where.exe", args: ["*"] });
     expect(ok).toBe(true);
     expect(invoke).toHaveBeenCalledWith("set_command_allowlist", {
-      allowlist: [GIT_ENTRY, { exe: "C:\\Windows\\System32\\where.exe", args: ["*"] }],
+      entries: [GIT_ENTRY, { exe: "C:\\Windows\\System32\\where.exe", args: ["*"] }],
     });
     expect(host.querySelectorAll(".allow-row")).toHaveLength(2);
   });
@@ -175,7 +175,7 @@ describe("редактор белого списка", () => {
       expect(host.querySelectorAll(".allow-row")).toHaveLength(1);
     });
     expect(invoke).toHaveBeenCalledWith("set_command_allowlist", {
-      allowlist: [{ exe: "C:\\b\\b.exe", args: ["*"] }],
+      entries: [{ exe: "C:\\b\\b.exe", args: ["*"] }],
     });
   });
 

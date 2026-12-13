@@ -206,7 +206,8 @@ export function createAllowlistController({ host, entries, invoke, onValidationE
 
   async function persist() {
     const payload = list.map((entry) => ({ exe: entry.exe, args: [...entry.args] }));
-    await invoke("set_command_allowlist", { allowlist: payload });
+    // PR 1 контракт: set_command_allowlist(entries: Vec<AllowlistEntry>).
+    await invoke("set_command_allowlist", { entries: payload });
     lastSaved = cloneEntries(list);
   }
 
