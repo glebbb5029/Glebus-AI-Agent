@@ -119,17 +119,49 @@ fn is_reparse(meta: &std::fs::Metadata) -> bool {
 }
 
 /// Количество жёстких ссылок файла (1 = уникальный инод).
-fn hard_link_count(meta: &std::fs::Metadata) -> u64 {
+///
+/// На Windows счётчик берётся из `BY_HANDLE_FILE_INFORMATION`
+/// (`GetFileInformationByHandle`, стабильный windows-sys):
+/// `MetadataExt::number_of_links` скрыт за нестабильной фичей
+/// `windows_by_handle`. Ошибка чтения дескриптора — отказ (fail-closed).
+fn hard_link_count(path: &Path, meta: &std::fs::Metadata) -> Result<u64, String> {
     #[cfg(unix)]
     {
+        let _ = path;
         use std::os::unix::fs::MetadataExt;
-        meta.nlink()
+        Ok(meta.nlink())
     }
     #[cfg(windows)]
     {
-        use std::os::windows::fs::MetadataExt;
-        u64::from(meta.number_of_links())
+        let _ = meta;
+        hard_link_count_via_handle(path)
     }
+}
+
+/// Счётчик ссылок из дескриптора файла. `FILE_FLAG_BACKUP_SEMANTICS`
+/// позволяет открыть и каталог (у каталога NTFS счётчик равен 1).
+#[cfg(windows)]
+fn hard_link_count_via_handle(path: &Path) -> Result<u64, String> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS,
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)
+        .map_err(|e| format!("не удалось открыть файл для проверки дескриптора: {e}"))?;
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: дескриптор валиден (получен из File), буфер — под структуру целиком.
+    let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) };
+    if ok == 0 {
+        return Err("не удалось прочитать информацию дескриптора файла".to_string());
+    }
+    Ok(u64::from(info.nNumberOfLinks))
 }
 
 fn inside(parent: &Path, child: &Path) -> bool {
@@ -248,7 +280,7 @@ impl FsBoundary {
             if is_reparse(&meta) {
                 return Err("файл является ссылкой/junction — доступ запрещён".to_string());
             }
-            if hard_link_count(&meta) > 1 {
+            if hard_link_count(&canonical, &meta)? > 1 {
                 return Err("файл имеет жёсткие ссылки — доступ запрещён".to_string());
             }
         }
@@ -434,6 +466,31 @@ mod tests {
         let _ = b; // nlink на Windows проверяется вручную в QA
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&second);
+    }
+
+    #[test]
+    fn hard_link_count_matches_filesystem_state() {
+        let root = temp_root("linkcount");
+        let solo = root.join("solo.txt");
+        std::fs::write(&solo, "x").unwrap();
+        let meta = std::fs::symlink_metadata(&solo).unwrap();
+        assert_eq!(
+            hard_link_count(&solo, &meta).unwrap(),
+            1,
+            "у нового файла одна ссылка"
+        );
+        #[cfg(unix)]
+        {
+            let second = temp_root("linkcount-second");
+            std::fs::hard_link(&solo, second.join("twin.txt")).unwrap();
+            let meta = std::fs::symlink_metadata(&solo).unwrap();
+            assert!(
+                hard_link_count(&solo, &meta).unwrap() > 1,
+                "жёсткая ссылка увеличивает счётчик"
+            );
+            let _ = std::fs::remove_dir_all(&second);
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
