@@ -18,6 +18,16 @@ use tauri::{
     webview::WebviewWindowBuilder,
     AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewWindow, WindowEvent,
 };
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+
+pub mod tools;
+
+use tools::consent::{ConsentRequest, ConsentStore};
+use tools::fs_boundary::ProtectedDirs;
+use tools::permission::{normalize_tool_permissions, Permission, PermissionTable};
+use tools::pipeline::{LoopLimits, ProviderConfig};
+use tools::run_command::AllowlistEntry;
+use tools::ToolHost;
 
 mod overlay_mask;
 
@@ -39,7 +49,12 @@ struct AppState {
     /// чтения/парсинга/нормализации на каждый чих (position_chat_for дёргался на каждый Moved).
     config_cache: Mutex<Option<((u64, u64), Value)>>,
     /// Кэш chats.json тем же ключом: save_chat/list_chats больше не перечитывают файл целиком.
+    #[allow(clippy::type_complexity)]
     chats_cache: Mutex<Option<((u64, u64), Vec<Value>)>>,
+    /// Активные выполнения конвейера инструментов: ключ «inst:{id}»/«chat:{id}» → флаг отмены.
+    /// Скрытие, удаление чата или остановка агента выставляют флаг — конвейер
+    /// и его дочерние процессы останавливаются.
+    active_runs: Mutex<HashMap<String, Arc<AtomicBool>>>,
 }
 
 #[derive(Default)]
@@ -52,6 +67,7 @@ struct InstanceState {
     /// окна. По ней WM_NCHITTEST и фоновый watcher решают, пропускать ли клики
     /// сквозь окно дальше или оставить окно активным. Та же геометрия задаёт
     /// оконный регион (отрисовку) — см. prepare_mask_update.
+    #[allow(clippy::type_complexity)]
     mask: Option<Arc<Vec<(i32, i32, i32, i32)>>>,
     /// Силуэт спрайта (замер альфы от оверлея) и счётчик его версий.
     silhouette: Option<Arc<overlay_mask::Silhouette>>,
@@ -166,6 +182,10 @@ fn default_config() -> Value {
             "radius": 16
         },
         "agents": [],
+        "command_allowlist": [],
+        "search": {
+            "brave_key": ""
+        },
         "session": {
             "input_tokens": 0,
             "output_tokens": 0,
@@ -203,7 +223,7 @@ fn open_data_dir(app: AppHandle) -> Result<(), String> {
     }
     #[cfg(not(windows))]
     {
-        return Err("Открытие папки доступно только в Windows.".into());
+        Err("Открытие папки доступно только в Windows.".into())
     }
 }
 
@@ -320,6 +340,43 @@ fn normalize_config(cfg: &mut Value) {
     normalize_character_emotions(cfg);
     normalize_agents(cfg);
     normalize_appearance(cfg);
+    normalize_command_allowlist(cfg);
+    normalize_search(cfg);
+}
+
+/// Белый список команд: остаются только записи с абсолютным EXE и корректным
+/// шаблоном аргументов (звёздочка — только последним элементом).
+fn normalize_command_allowlist(cfg: &mut Value) {
+    let raw = cfg
+        .get("command_allowlist")
+        .cloned()
+        .unwrap_or_else(|| json!([]));
+    let mut cleaned: Vec<AllowlistEntry> = Vec::new();
+    if let Some(items) = raw.as_array() {
+        for item in items {
+            let Ok(entry) = serde_json::from_value::<AllowlistEntry>(item.clone()) else {
+                continue;
+            };
+            if tools::run_command::validate_entry(&entry).is_ok() {
+                cleaned.push(entry);
+            }
+        }
+    }
+    cfg["command_allowlist"] = serde_json::to_value(&cleaned).unwrap_or_else(|_| json!([]));
+}
+
+/// Секция поиска: ключ Brave (литерал или env:ИМЯ) с разумным лимитом длины.
+fn normalize_search(cfg: &mut Value) {
+    if !cfg.get("search").map(Value::is_object).unwrap_or(false) {
+        cfg["search"] = json!({});
+    }
+    let key = cfg["search"]["brave_key"]
+        .as_str()
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+    let capped: String = key.chars().take(256).collect();
+    cfg["search"]["brave_key"] = json!(capped);
 }
 
 fn sanitize_plain_id(raw: &str) -> Option<String> {
@@ -467,6 +524,16 @@ fn normalize_agents(cfg: &mut Value) {
         if agent["last_chat_id"].is_null() {
             agent["last_chat_id"] = Value::Null;
         }
+        // Права инструментов и корень файлов: известные инструменты — их значения,
+        // неизвестные/невалидные значения отбрасываются (при отсутствии — умолчания).
+        agent["tool_permissions"] = normalize_tool_permissions(item.get("tool_permissions"));
+        agent["tool_root"] = item
+            .get("tool_root")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| json!(s))
+            .unwrap_or(Value::Null);
         normalize_agent_emotions(&mut agent, &fallback);
         cleaned.push(agent);
     }
@@ -478,10 +545,55 @@ fn normalize_agents(cfg: &mut Value) {
             "pos_x": fallback["pos_x"], "pos_y": fallback["pos_y"],
             "system_prompt": cfg["persona"]["system_prompt"].as_str().unwrap_or(""),
             "grumpy_mode": cfg["persona"]["grumpy_mode"].as_bool().unwrap_or(false),
-            "last_chat_id": Value::Null
+            "last_chat_id": Value::Null,
+            "tool_permissions": normalize_tool_permissions(None),
+            "tool_root": Value::Null
         }));
     }
     cfg["agents"] = Value::Array(cleaned);
+}
+
+/// Точный поиск агента по ID — БЕЗ подстановки первого профиля.
+fn find_agent_exact<'a>(cfg: &'a Value, agent_id: &str) -> Option<&'a Value> {
+    cfg.get("agents")
+        .and_then(Value::as_array)
+        .and_then(|items| {
+            items
+                .iter()
+                .find(|item| item.get("id").and_then(Value::as_str) == Some(agent_id))
+        })
+}
+
+/// Входящие агенты сохраняются без прав инструментов: значение переносится из
+/// АКТУАЛЬНОГО конфига, поэтому устаревшее сохранение из Хаба не может
+/// откатить права, заданные точечной командой. Чистая функция — покрыта тестами.
+fn preserve_tool_permissions(current: &Value, incoming: Vec<Value>) -> Vec<Value> {
+    incoming
+        .into_iter()
+        .map(|mut agent| {
+            if let Some(obj) = agent.as_object_mut() {
+                obj.remove("tool_permissions");
+            }
+            if let Some(id) = agent.get("id").and_then(Value::as_str).map(str::to_string) {
+                if let Some(current_agent) = find_agent_exact(current, &id) {
+                    if let Some(perms) = current_agent.get("tool_permissions") {
+                        agent["tool_permissions"] = perms.clone();
+                    }
+                }
+            }
+            agent
+        })
+        .collect()
+}
+
+fn find_agent_exact_mut<'a>(cfg: &'a mut Value, agent_id: &str) -> Option<&'a mut Value> {
+    cfg.get_mut("agents")
+        .and_then(Value::as_array_mut)
+        .and_then(|items| {
+            items
+                .iter_mut()
+                .find(|item| item.get("id").and_then(Value::as_str) == Some(agent_id))
+        })
 }
 
 fn find_agent<'a>(cfg: &'a Value, agent_id: &str) -> Option<&'a Value> {
@@ -663,6 +775,17 @@ fn read_chats(app: &AppHandle) -> Vec<Value> {
 
 fn write_chats(app: &AppHandle, chats: &[Value]) -> Result<(), String> {
     let path = chats_path(app);
+    // Защита от потери данных: если существующий файл повреждён — запись
+    // блокируется; настройки по умолчанию никогда не подменяют чаты.
+    if path.exists() {
+        let existing = fs::read_to_string(&path).unwrap_or_default();
+        if serde_json::from_str::<Value>(&existing).is_err() {
+            return Err(
+                "chats.json повреждён — запись заблокирована, чтобы не потерять диалоги. Восстановите файл вручную."
+                    .to_string(),
+            );
+        }
+    }
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
             .map_err(|error| format!("Не удалось создать папку данных: {error}"))?;
@@ -703,10 +826,26 @@ fn normalize_chat_value(raw: &Value) -> Option<Value> {
                 .iter()
                 .filter_map(|item| {
                     let role = item.get("role").and_then(Value::as_str)?;
+                    let content = item.get("content").and_then(Value::as_str).unwrap_or("");
+                    if role == "tool" {
+                        // Протокол инструмента: сохраняется с ID вызова;
+                        // без ID сообщение не восстанавливается.
+                        let tool_call_id = item
+                            .get("tool_call_id")
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        if tool_call_id.is_empty() {
+                            return None;
+                        }
+                        return Some(json!({
+                            "role": "tool",
+                            "tool_call_id": tool_call_id,
+                            "content": content
+                        }));
+                    }
                     if !["user", "assistant", "system"].contains(&role) {
                         return None;
                     }
-                    let content = item.get("content").and_then(Value::as_str).unwrap_or("");
                     Some(json!({ "role": role, "content": content }))
                 })
                 .collect::<Vec<Value>>()
@@ -718,6 +857,7 @@ fn normalize_chat_value(raw: &Value) -> Option<Value> {
         "title": title,
         "titleManuallySet": raw.get("titleManuallySet").and_then(Value::as_bool).unwrap_or(false),
         "messages": messages,
+        "plan": tools::task_plan::normalize_plan(raw.get("plan").unwrap_or(&Value::Null)),
         "inputTokens": raw.get("inputTokens").and_then(Value::as_u64).unwrap_or(0),
         "outputTokens": raw.get("outputTokens").and_then(Value::as_u64).unwrap_or(0),
         "cost": raw.get("cost").and_then(Value::as_f64).unwrap_or(0.0),
@@ -1109,6 +1249,13 @@ struct ChatRequest {
     emotions: Vec<String>,
     system_prompt: String,
     grumpy_mode: bool,
+    /// Агент, от имени которого идёт диалог (PR 2 передаёт agentId);
+    /// без него агент выводится из фактического окна.
+    #[serde(default, alias = "agentId")]
+    agent_id: Option<String>,
+    /// Диалог, к которому привязаны инструменты (план задач, история tool-сообщений).
+    #[serde(default, alias = "chatId")]
+    chat_id: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1118,6 +1265,9 @@ struct ChatResult {
     input_tokens: u64,
     output_tokens: u64,
     model: String,
+    /// Журнал событий инструментов (что уже изменилось — показывается при отмене).
+    #[serde(default)]
+    tool_events: Vec<Value>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1141,7 +1291,7 @@ fn load_config(app: AppHandle) -> Result<Value, String> {
 fn save_config(app: AppHandle, config: Value) -> Result<Value, String> {
     let mut current = read_config(&app);
 
-    for section in ["api", "persona", "privacy", "appearance"] {
+    for section in ["api", "persona", "privacy", "appearance", "search"] {
         if let Some(incoming) = config.get(section) {
             if let Some(slot) = current.get_mut(section) {
                 deep_merge(slot, incoming);
@@ -1180,7 +1330,9 @@ fn save_config(app: AppHandle, config: Value) -> Result<Value, String> {
     }
 
     if let Some(agents) = config.get("agents").and_then(Value::as_array) {
-        current["agents"] = Value::Array(agents.clone());
+        // Права инструментов — собственность точечной команды set_tool_permission:
+        // устаревшее общее сохранение не может их откатить.
+        current["agents"] = Value::Array(preserve_tool_permissions(&current, agents.clone()));
     }
     // Синхронизируем legacy character/persona с первым (main) агентом.
     if let Some(first) = current["agents"]
@@ -1301,7 +1453,9 @@ fn clear_emotion_image(
 
 #[tauri::command]
 async fn chat_completion(
+    app: AppHandle,
     state: tauri::State<'_, AppState>,
+    window: WebviewWindow,
     request: ChatRequest,
 ) -> Result<ChatResult, String> {
     let model = request.model.trim().to_string();
@@ -1377,58 +1531,289 @@ async fn chat_completion(
         format!("{base_url}/chat/completions")
     };
 
-    // Один клиент на процесс: раньше новый Client на каждый запрос = новые TLS-рукопожатия
-    // и ноль переиспользования соединений (плюс второй запрос на заголовок диалога).
-    static HTTP_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
-    let client = HTTP_CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .timeout(Duration::from_secs(90))
-            .pool_idle_timeout(Duration::from_secs(90))
-            .build()
-            .expect("HTTP-клиент всегда собирается на чистом builder")
-    });
-
-    let response = client
-        .post(&endpoint)
-        .bearer_auth(&api_key)
-        .json(&json!({ "model": model, "messages": payload }))
-        .send()
-        .await
-        .map_err(|error| {
-            format!(
-                "Не удалось подключиться к API ({base_url}). Проверьте интернет или Base URL.\nДетали: {error}"
-            )
-        })?;
-
-    let status = response.status();
-    let body = response.text().await.unwrap_or_default();
-    if !status.is_success() {
-        return Err(format!(
-            "Сервер API вернул ошибку {}: {}",
-            status.as_u16(),
-            truncate(&body, 700)
-        ));
-    }
-
-    let parsed: Value =
-        serde_json::from_str(&body).map_err(|error| format!("Некорректный ответ API: {error}"))?;
-
-    let content = match &parsed["choices"][0]["message"]["content"] {
-        Value::String(text) => text.clone(),
-        Value::Array(parts) => parts
-            .iter()
-            .filter_map(|part| part["text"].as_str())
-            .collect::<Vec<_>>()
-            .join(""),
-        _ => String::new(),
+    let provider = ProviderConfig {
+        url: endpoint,
+        api_key,
+        model: model.clone(),
+        timeout: Duration::from_secs(90),
     };
 
+    // Контекст инструментов: точный профиль агента и владелец чата — без
+    // подстановки первого агента и без переиспользования чужого диалога.
+    // title_only — служебный запрос заголовка: инструменты не участвуют.
+    let cfg = read_config(&app);
+    let agent_id = resolve_agent_for_tools(&window, request.agent_id.as_deref(), &cfg);
+    let chat_owned = match (&request.chat_id, &agent_id) {
+        (None, Some(_)) => true,
+        (Some(chat_id), Some(agent_id)) => chat_belongs_to_agent(&app, chat_id, agent_id),
+        _ => false,
+    };
+    let tools_active = !request.title_only && agent_id.is_some() && chat_owned;
+
+    if !tools_active {
+        let output = tools::pipeline::run_plain_chat(&provider, payload).await?;
+        return Ok(ChatResult {
+            content: output.content,
+            input_tokens: output.input_tokens,
+            output_tokens: output.output_tokens,
+            model,
+            tool_events: Vec::new(),
+        });
+    }
+
+    let agent_id = agent_id.unwrap_or_default();
+    // Регистрация флага отмены: «Стоп», скрытие, удаление чата или остановка
+    // агента выставляют его — конвейер прекращает шаги и прерывает процессы.
+    let cancel = Arc::new(AtomicBool::new(false));
+    register_active_run(
+        &state,
+        Some(&agent_id),
+        request.chat_id.as_deref(),
+        Arc::clone(&cancel),
+    );
+    let host: Arc<dyn ToolHost> = Arc::new(TauriHost::new(
+        app.clone(),
+        window.label().to_string(),
+        Arc::clone(&cancel),
+    ));
+    let result = tools::pipeline::run_with_tools(
+        &provider,
+        payload,
+        host,
+        &agent_id,
+        request.chat_id.as_deref(),
+        LoopLimits::default(),
+    )
+    .await;
+    unregister_active_run(&state, Some(&agent_id), request.chat_id.as_deref());
+
+    // Сырые результаты и согласия на диск не пишутся: журнал событий уходит
+    // только вызывающему окну (JS решает, что показать).
+    let output = result?;
     Ok(ChatResult {
-        content,
-        input_tokens: parsed["usage"]["prompt_tokens"].as_u64().unwrap_or(0),
-        output_tokens: parsed["usage"]["completion_tokens"].as_u64().unwrap_or(0),
+        content: output.content,
+        input_tokens: output.input_tokens,
+        output_tokens: output.output_tokens,
         model,
+        tool_events: output.tool_events,
     })
+}
+
+/// Агент для инструментов: из запроса или из фактического окна, БЕЗ подстановки
+/// первого профиля. Агент обязан существовать в конфиге — иначе инструменты
+/// не активируются.
+fn resolve_agent_for_tools(
+    window: &WebviewWindow,
+    explicit: Option<&str>,
+    cfg: &Value,
+) -> Option<String> {
+    let candidate = explicit
+        .and_then(sanitize_plain_id)
+        .or_else(|| agent_from_window_label(window.label()))?;
+    find_agent_exact(cfg, &candidate).map(|_| candidate)
+}
+
+/// ID агента из метки окна: «chat-{id}»/«ov-{id}», общие окна — профиль main.
+fn agent_from_window_label(label: &str) -> Option<String> {
+    if let Some(id) = label.strip_prefix("chat-") {
+        return sanitize_plain_id(id);
+    }
+    if let Some(id) = label.strip_prefix("ov-") {
+        return sanitize_plain_id(id);
+    }
+    if label == "chat" || label == "overlay" {
+        return Some("main".to_string());
+    }
+    None
+}
+
+/// Диалог принадлежит агенту, только если чат существует и его agentId совпадает.
+fn chat_belongs_to_agent(app: &AppHandle, chat_id: &str, agent_id: &str) -> bool {
+    let chat = read_chats(app)
+        .into_iter()
+        .find(|chat| chat.get("id").and_then(Value::as_str) == Some(chat_id));
+    match chat {
+        Some(chat) => chat
+            .get("agentId")
+            .and_then(Value::as_str)
+            .map(|owner| owner == agent_id)
+            .unwrap_or(false),
+        None => false,
+    }
+}
+
+fn run_key(kind: &str, id: &str) -> String {
+    format!("{kind}:{id}")
+}
+
+fn register_active_run(
+    state: &tauri::State<'_, AppState>,
+    agent_id: Option<&str>,
+    chat_id: Option<&str>,
+    flag: Arc<AtomicBool>,
+) {
+    if let Ok(mut map) = state.active_runs.lock() {
+        if let Some(id) = agent_id {
+            map.insert(run_key("inst", id), Arc::clone(&flag));
+        }
+        if let Some(id) = chat_id {
+            map.insert(run_key("chat", id), flag);
+        }
+    }
+}
+
+fn unregister_active_run(
+    state: &tauri::State<'_, AppState>,
+    agent_id: Option<&str>,
+    chat_id: Option<&str>,
+) {
+    if let Ok(mut map) = state.active_runs.lock() {
+        if let Some(id) = agent_id {
+            map.remove(&run_key("inst", id));
+        }
+        if let Some(id) = chat_id {
+            map.remove(&run_key("chat", id));
+        }
+    }
+}
+
+/// Отмена активного выполнения: выставляется флаг — конвейер прекращает шаги,
+/// HTTP и дочерние процессы останавливаются; следующий запрос не начинается.
+fn cancel_active_run(state: &AppState, agent_id: Option<&str>, chat_id: Option<&str>) {
+    if let Ok(map) = state.active_runs.lock() {
+        let mut keys: Vec<String> = Vec::new();
+        if let Some(id) = agent_id {
+            keys.push(run_key("inst", id));
+        }
+        if let Some(id) = chat_id {
+            keys.push(run_key("chat", id));
+        }
+        for key in keys {
+            if let Some(flag) = map.get(&key) {
+                flag.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Нативный хост инструментов: права, корни и белый список читаются из конфига,
+// согласие показывается нативным диалогом; разрешение не принимается из JS.
+// ---------------------------------------------------------------------------
+
+/// Время жизни одноразового согласия: грант живёт секунды — ровно между
+/// диалогом и потреблением конвейером.
+const CONSENT_GRANT_TTL_MS: u64 = 60_000;
+
+struct TauriHost {
+    app: AppHandle,
+    /// Окно, над которым поднимается диалог согласия (окно чата или хаб).
+    consent_window_label: String,
+    cancel: Arc<AtomicBool>,
+    /// Согласия текущего выполнения — только в памяти.
+    consent_store: ConsentStore,
+}
+
+impl TauriHost {
+    fn new(app: AppHandle, consent_window_label: String, cancel: Arc<AtomicBool>) -> TauriHost {
+        TauriHost {
+            app,
+            consent_window_label,
+            cancel,
+            consent_store: ConsentStore::new(),
+        }
+    }
+}
+
+impl ToolHost for TauriHost {
+    fn permission(&self, agent_id: &str, tool: &str) -> Permission {
+        let cfg = read_config(&self.app);
+        PermissionTable::from_config(cfg.get("agents").unwrap_or(&Value::Null))
+            .permission(agent_id, tool)
+    }
+
+    fn tool_root(&self, agent_id: &str) -> Option<PathBuf> {
+        let cfg = read_config(&self.app);
+        let agent = find_agent_exact(&cfg, agent_id)?;
+        agent
+            .get("tool_root")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+    }
+
+    fn allowlist(&self) -> Vec<AllowlistEntry> {
+        let cfg = read_config(&self.app);
+        serde_json::from_value::<Vec<AllowlistEntry>>(
+            cfg.get("command_allowlist")
+                .cloned()
+                .unwrap_or_else(|| json!([])),
+        )
+        .unwrap_or_default()
+    }
+
+    fn brave_key(&self) -> Option<String> {
+        let cfg = read_config(&self.app);
+        let setting = cfg["search"]["brave_key"].as_str().unwrap_or("").trim();
+        tools::web_tools::resolve_brave_key(Some(setting)).filter(|key| !key.is_empty())
+    }
+
+    fn request_consent(&self, request: &ConsentRequest) -> bool {
+        let Some(window) = self.app.get_webview_window(&self.consent_window_label) else {
+            return false;
+        };
+        let message = format!(
+            "Агент «{}» просит разрешить действие:\n{}\n\nЦель: {}\n\nДанные уйдут: {}",
+            request.agent_id, request.action, request.target, request.data_recipient
+        );
+        let approved = window
+            .dialog()
+            .message(message)
+            .title("Glebus — согласие на действие")
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                "Разрешить один раз".to_string(),
+                "Отмена".to_string(),
+            ))
+            .parent(&window)
+            .blocking_show();
+        if approved {
+            self.consent_store
+                .grant(request.fingerprint, CONSENT_GRANT_TTL_MS, now_ms());
+        }
+        approved
+    }
+
+    fn consent_store(&self) -> &ConsentStore {
+        &self.consent_store
+    }
+
+    fn load_chat(&self, chat_id: &str) -> Option<Value> {
+        read_chats(&self.app)
+            .into_iter()
+            .find(|chat| chat.get("id").and_then(Value::as_str) == Some(chat_id))
+    }
+
+    fn save_chat_plan(&self, chat_id: &str, plan: &Value) -> Result<(), String> {
+        let mut chats = read_chats(&self.app);
+        let chat = chats
+            .iter_mut()
+            .find(|chat| chat.get("id").and_then(Value::as_str) == Some(chat_id))
+            .ok_or_else(|| format!("Чат {chat_id} не найден"))?;
+        chat["plan"] = tools::task_plan::normalize_plan(plan);
+        write_chats(&self.app, &chats)
+    }
+
+    fn cancel_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.cancel)
+    }
+
+    fn protected_dirs(&self) -> ProtectedDirs {
+        ProtectedDirs {
+            data_dir: Some(app_data_dir(&self.app)),
+            install_dir: install_root(),
+        }
+    }
 }
 
 #[tauri::command]
@@ -1529,13 +1914,90 @@ fn rename_chat(app: AppHandle, chat_id: String, title: String) -> Result<Value, 
 }
 
 #[tauri::command]
-fn delete_chat(app: AppHandle, chat_id: String) -> Result<(), String> {
+fn delete_chat(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    chat_id: String,
+) -> Result<(), String> {
     let chat_id = sanitize_plain_id(&chat_id).ok_or_else(|| "Некорректный id чата".to_string())?;
+    // Удаление диалога аннулирует ожидание согласия и прерывает выполнение.
+    cancel_active_run(&state, None, Some(&chat_id));
     let chats: Vec<Value> = read_chats(&app)
         .into_iter()
         .filter(|c| c.get("id").and_then(Value::as_str) != Some(chat_id.as_str()))
         .collect();
     write_chats(&app, &chats)
+}
+
+// ---------------------------------------------------------------------------
+// Точечные команды прав и белого списка (контракт для PR 2 — имена не менять)
+// ---------------------------------------------------------------------------
+
+/// Право одного инструмента одного агента: валидация, точечная запись сразу.
+/// Общее сохранение конфига не может ни задать, ни откатить права.
+#[tauri::command]
+fn set_tool_permission(
+    app: AppHandle,
+    agent_id: String,
+    tool: String,
+    permission: String,
+) -> Result<(), String> {
+    let agent_id =
+        sanitize_plain_id(&agent_id).ok_or_else(|| "Некорректный id агента".to_string())?;
+    let value = Permission::parse(&permission)
+        .ok_or_else(|| format!("Недопустимое значение права: {permission}"))?;
+    if tools::registry::tool_spec(&tool).is_none() {
+        return Err(format!("Неизвестный инструмент: {tool}"));
+    }
+
+    let mut cfg = read_config(&app);
+    let agent = find_agent_exact_mut(&mut cfg, &agent_id)
+        .ok_or_else(|| format!("Агент не найден: {agent_id}"))?;
+    let mut perms = agent
+        .get("tool_permissions")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    perms[tool.as_str()] = json!(value.as_str());
+    agent["tool_permissions"] = normalize_tool_permissions(Some(&perms));
+    write_config(&app, &cfg)?;
+    // Хаб перечитывает матрицу после записи; ошибка уведомления не влияет на запись.
+    let _ = app.emit_to(
+        "hub",
+        "tool-permissions-changed",
+        json!({ "agentId": agent_id }),
+    );
+    Ok(())
+}
+
+/// Атомарная запись белого списка команд: сначала валидация всех записей,
+/// затем одна замена. Частично сохранённого состояния не бывает.
+#[tauri::command]
+fn set_command_allowlist(app: AppHandle, entries: Vec<AllowlistEntry>) -> Result<(), String> {
+    for entry in &entries {
+        tools::run_command::validate_entry(entry)?;
+    }
+    let mut cfg = read_config(&app);
+    cfg["command_allowlist"] = serde_json::to_value(&entries)
+        .map_err(|error| format!("Не удалось сериализовать белый список: {error}"))?;
+    normalize_command_allowlist(&mut cfg);
+    write_config(&app, &cfg)?;
+    let _ = app.emit_to("hub", "command-allowlist-changed", json!({}));
+    Ok(())
+}
+
+/// Копирование в буфер (вкладка «Поддержать проект»). Возвращает true только
+/// после успешной записи в системный буфер.
+#[tauri::command]
+fn copy_text_to_clipboard(text: String) -> Result<bool, String> {
+    if text.trim().is_empty() {
+        return Err("Пустая строка для копирования".to_string());
+    }
+    let mut board =
+        arboard::Clipboard::new().map_err(|error| format!("Буфер обмена недоступен: {error}"))?;
+    board
+        .set_text(text)
+        .map_err(|error| format!("Не удалось записать в буфер обмена: {error}"))?;
+    Ok(true)
 }
 
 #[tauri::command]
@@ -1603,10 +2065,7 @@ fn is_safe_clipboard_text(text: &str) -> bool {
         return false;
     }
     let has_whitespace = stripped.chars().any(char::is_whitespace);
-    if stripped.chars().count() > 20 && !has_whitespace {
-        return false;
-    }
-    true
+    !(stripped.chars().count() > 20 && !has_whitespace)
 }
 
 #[tauri::command]
@@ -1807,6 +2266,7 @@ fn apply_geometry_for(app: &AppHandle, instance_id: &str) -> Result<OverlayMetri
     // Кэшируем HWND и позицию для hit-test сабкласса (WM_NCHITTEST читает статичный реестр).
     let mask_update;
     {
+        #[allow(clippy::type_complexity)]
         let mut sync_data: Option<(isize, i32, i32, Option<MaskRects>, bool)> = None;
         if let Ok(mut map) = app.state::<AppState>().instances.lock() {
             let st = map.entry(instance_id.to_string()).or_default();
@@ -2209,9 +2669,12 @@ fn set_sprite_silhouette(
 // и обеих его реализаций.
 type MaskRects = Arc<Vec<(i32, i32, i32, i32)>>;
 
+// Реестр и его запись используются только Windows-реализациями ниже.
+#[cfg_attr(not(windows), allow(dead_code))]
 /// Запись реестра hit-test: (win_x, win_y, маска, held) — позиция-фолбэк и маска окна.
 type HitboxEntry = (i32, i32, Option<MaskRects>, bool);
 
+#[cfg_attr(not(windows), allow(dead_code))]
 /// Реестр hit-test: HWND родителя оверлея -> запись.
 type HitboxRegistry = std::collections::HashMap<isize, HitboxEntry>;
 
@@ -2258,6 +2721,8 @@ fn enum_child_hwnds(parent: isize) -> Vec<isize> {
 }
 
 #[cfg(not(windows))]
+// Заглушка для сборок вне Windows: Windows-версия объявлена ниже.
+#[allow(dead_code)]
 fn enum_child_hwnds(_parent: isize) -> Vec<isize> {
     Vec::new()
 }
@@ -2546,6 +3011,8 @@ fn apply_window_region(hwnd_isize: isize, rects: &[(i32, i32, i32, i32)]) {
 #[cfg(not(windows))]
 fn apply_window_region(_hwnd: isize, _rects: &[(i32, i32, i32, i32)]) {}
 
+// app используется только в Windows-ветке ниже.
+#[cfg_attr(not(windows), allow(unused_variables))]
 #[tauri::command]
 fn save_position(app: AppHandle, x: i32, y: i32, agent_id: Option<String>) -> Result<(), String> {
     let agent_id = resolve_agent_id(agent_id);
@@ -2695,7 +3162,9 @@ fn stop_instance_impl(app: &AppHandle, instance_id: &str) -> Result<(), String> 
     let instance_id =
         sanitize_plain_id(instance_id).ok_or_else(|| "Некорректный id инстанса".to_string())?;
     // Метрики удаляются в Destroyed; сабкласс снимается при WM_NCDESTROY.
+    // Остановка агента отменяет активное выполнение инструментов.
     if let Some(state) = app.try_state::<AppState>() {
+        cancel_active_run(&state, Some(&instance_id), None);
         if let Ok(mut map) = state.instances.lock() {
             map.remove(&instance_id);
         }
@@ -2822,8 +3291,11 @@ fn show_chat(app: AppHandle, instance_id: Option<String>) -> Result<(), String> 
 }
 
 #[tauri::command]
-fn hide_chat(app: AppHandle, instance_id: Option<String>) {
+fn hide_chat(app: AppHandle, state: tauri::State<'_, AppState>, instance_id: Option<String>) {
     let instance_id = resolve_agent_id(instance_id);
+    // Скрытие окна отменяет активное выполнение: ожидание согласия снимается,
+    // HTTP и дочерние процессы прерываются.
+    cancel_active_run(&state, Some(&instance_id), None);
     if let Some(chat) = app.get_webview_window(&chat_label(&instance_id)) {
         let _ = chat.hide();
     }
@@ -3011,7 +3483,10 @@ pub fn run() {
             save_chat,
             create_chat,
             rename_chat,
-            delete_chat
+            delete_chat,
+            set_tool_permission,
+            set_command_allowlist,
+            copy_text_to_clipboard
         ])
         .setup(|app| {
             // При panic=abort сохраняем только версию, время и место сбоя, без данных чата.
@@ -3076,4 +3551,185 @@ pub fn run() {
                 }
             }
         });
+}
+
+// ---------------------------------------------------------------------------
+// Тесты чистых функций конфигурации и истории
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod config_tests {
+    use super::*;
+
+    fn agent(id: &str, extra: Value) -> Value {
+        let mut base = json!({
+            "id": id,
+            "name": format!("Агент {id}"),
+            "role": "friend"
+        });
+        if let Some(map) = extra.as_object() {
+            for (key, value) in map {
+                base[key.as_str()] = value.clone();
+            }
+        }
+        base
+    }
+
+    #[test]
+    fn preserve_tool_permissions_keeps_current_over_incoming() {
+        let current = json!({
+            "agents": [
+                agent("a1", json!({ "tool_permissions": { "read_file": "allow", "create_file": "ask" } })),
+                agent("a2", json!({ "tool_permissions": { "run_command": "deny" } }))
+            ]
+        });
+        // Устаревшее сохранение из Хаба пытается откатить права.
+        let incoming = vec![
+            agent("a1", json!({ "tool_permissions": { "read_file": "deny" } })),
+            agent("a2", json!({})),
+        ];
+        let result = preserve_tool_permissions(&current, incoming);
+        assert_eq!(result[0]["tool_permissions"]["read_file"], "allow");
+        assert_eq!(result[0]["tool_permissions"]["create_file"], "ask");
+        assert_eq!(result[1]["tool_permissions"]["run_command"], "deny");
+    }
+
+    #[test]
+    fn preserve_tool_permissions_for_new_agents_starts_clean() {
+        let current = json!({ "agents": [] });
+        let incoming = vec![agent(
+            "a3",
+            json!({ "tool_permissions": { "read_file": "allow" } }),
+        )];
+        let result = preserve_tool_permissions(&current, incoming);
+        // Права нового агента не приходят из общего сохранения: только точечная запись.
+        // Без точечной записи — умолчания реестра (у read_file — allow).
+        let normalized = normalize_tool_permissions(result[0].get("tool_permissions"));
+        assert_eq!(normalized["read_file"], "allow");
+        assert_eq!(normalized["create_file"], "ask", "умолчание записи — ask");
+    }
+
+    #[test]
+    fn normalize_command_allowlist_drops_non_absolute_and_bad_glob() {
+        // Абсолютность — по правилам целевой ОС: тесты собираются и на Linux.
+        let (abs_git, abs_where, relative, extra) = if cfg!(windows) {
+            (
+                "C:\\Program Files\\Git\\bin\\git.exe".to_string(),
+                "C:\\Windows\\System32\\where.exe".to_string(),
+                "git.exe".to_string(),
+                "C:\\Tools\\tool.exe".to_string(),
+            )
+        } else {
+            (
+                "/usr/bin/git".to_string(),
+                "/usr/bin/where".to_string(),
+                "git".to_string(),
+                "/opt/tool".to_string(),
+            )
+        };
+        let mut cfg = json!({
+            "command_allowlist": [
+                { "exe": relative, "args": [] },                    // относительный путь
+                { "exe": abs_git, "args": ["status", "*"] },
+                { "exe": abs_where, "args": ["*", "x"] }, // * не последним
+                { "exe": extra }                         // args отсутствуют
+            ]
+        });
+        normalize_command_allowlist(&mut cfg);
+        let list = cfg["command_allowlist"].as_array().unwrap();
+        assert_eq!(
+            list.len(),
+            2,
+            "остаются только абсолютные пути и корректный argv"
+        );
+        assert_eq!(list[0]["exe"], abs_git);
+        assert_eq!(list[1]["args"], json!([]));
+    }
+
+    #[test]
+    fn normalize_search_caps_brave_key() {
+        let mut cfg = json!({ "search": { "brave_key": "x".repeat(400) } });
+        normalize_search(&mut cfg);
+        assert_eq!(cfg["search"]["brave_key"].as_str().unwrap().len(), 256);
+
+        let mut broken = json!({ "search": null });
+        normalize_search(&mut broken);
+        assert_eq!(broken["search"]["brave_key"], json!(""));
+    }
+
+    #[test]
+    fn normalize_chat_value_keeps_tool_messages_with_id() {
+        let chat = json!({
+            "id": "c1",
+            "agentId": "a1",
+            "title": "t",
+            "messages": [
+                { "role": "user", "content": "привет" },
+                { "role": "assistant", "content": null,
+                  "tool_calls": [{ "id": "t1", "type": "function",
+                                   "function": { "name": "read_file", "arguments": "{}" } }] },
+                { "role": "tool", "tool_call_id": "t1", "content": "{\"ok\":true}" },
+                { "role": "tool", "content": "без ID — не восстанавливается" },
+                { "role": "unknown-role", "content": "x" }
+            ]
+        });
+        let restored = normalize_chat_value(&chat).unwrap();
+        let messages = restored["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 3, "user + assistant + tool с ID");
+        assert_eq!(messages[2]["role"], "tool");
+        assert_eq!(messages[2]["tool_call_id"], "t1");
+        assert_eq!(messages[2]["content"], "{\"ok\":true}");
+    }
+
+    #[test]
+    fn normalize_chat_value_preserves_plan() {
+        let chat = json!({
+            "id": "c2", "agentId": "a1", "title": "t",
+            "plan": [
+                { "text": "шаг 1", "status": "done" },
+                { "text": "шаг 2", "status": "неверное" }
+            ],
+            "messages": []
+        });
+        let restored = normalize_chat_value(&chat).unwrap();
+        let plan = restored["plan"].as_array().unwrap();
+        assert_eq!(plan.len(), 2);
+        assert_eq!(plan[0]["status"], "done");
+        assert_eq!(
+            plan[1]["status"], "pending",
+            "неизвестный статус — в ожидании"
+        );
+    }
+
+    #[test]
+    fn normalize_agents_keeps_tool_permissions_and_root() {
+        let mut cfg = json!({
+            "agents": [
+                agent("a1", json!({
+                    "tool_permissions": { "read_file": "allow", "unknown_tool": "allow" },
+                    "tool_root": "  D:\\Проекты  "
+                }))
+            ]
+        });
+        normalize_agents(&mut cfg);
+        let agent = &cfg["agents"][0];
+        assert_eq!(agent["tool_permissions"]["read_file"], "allow");
+        assert_eq!(agent["tool_permissions"]["create_file"], "ask", "умолчание");
+        assert_eq!(
+            agent["tool_permissions"].get("unknown_tool"),
+            None,
+            "неизвестный инструмент не сохраняется"
+        );
+        assert_eq!(agent["tool_root"], "D:\\Проекты");
+    }
+
+    #[test]
+    fn find_agent_exact_never_falls_back_to_first() {
+        let cfg = json!({ "agents": [agent("a1", json!({})), agent("a2", json!({}))] });
+        assert!(find_agent_exact(&cfg, "a2").is_some());
+        assert!(
+            find_agent_exact(&cfg, "missing").is_none(),
+            "первый профиль не подставляется"
+        );
+    }
 }
