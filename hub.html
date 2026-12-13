@@ -25,13 +25,16 @@
         <button class="rail-btn" data-tab="appearance" type="button">
           <span class="rail-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 1 0 0 18c1.4 0 2-.9 2-1.9 0-.8-.6-1.4-.6-2.2 0-1 .8-1.9 2-1.9H17a4 4 0 0 0 4-4c0-4.4-4-8-9-8Z"/><circle cx="7.5" cy="10.5" r="1" fill="currentColor" stroke="none"/><circle cx="12" cy="7.5" r="1" fill="currentColor" stroke="none"/><circle cx="16.5" cy="10.5" r="1" fill="currentColor" stroke="none"/></svg></span><span>Персонализация</span>
         </button>
-        <div class="rail-spacer"></div>
-        <button class="rail-btn danger" id="exitBtn" type="button" title="Выход">
-          <span class="rail-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v8"/><path d="M6.3 6.5a7 7 0 1 0 11.4 0"/></svg></span><span>Выход</span>
-        </button>
         <button class="rail-btn" data-tab="settings" type="button">
           <span class="rail-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M10 2h4l.6 2.7 2.2 1.2 2.6-.8 2 3.5-2 1.9v3l2 1.9-2 3.5-2.6-.8-2.2 1.2L14 22h-4l-.6-2.7-2.2-1.2-2.6.8-2-3.5 2-1.9v-3l-2-1.9 2-3.5 2.6.8 2.2-1.2Z"/></svg></span>
           <span>Настройки</span>
+        </button>
+        <button class="rail-btn" data-tab="support" type="button">
+          <span class="rail-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20.5C7.2 16.6 3.5 13.5 3.5 9.7A4.7 4.7 0 0 1 12 7.2a4.7 4.7 0 0 1 8.5 2.5c0 3.8-3.7 6.9-8.5 10.8Z"/></svg></span><span>Поддержать проект</span>
+        </button>
+        <div class="rail-spacer"></div>
+        <button class="rail-btn danger" id="exitBtn" type="button" title="Выход">
+          <span class="rail-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v8"/><path d="M6.3 6.5a7 7 0 1 0 11.4 0"/></svg></span><span>Выход</span>
         </button>
       </nav>
 
@@ -56,6 +59,50 @@
             <div class="card-head"><h2>Удаление приложения</h2></div>
             <p class="hint">Перед удалением вы сможете выбрать, какие данные сохранить.</p>
             <button id="uninstallBtn" class="btn remove-app" type="button">Удалить Glebus AI-Agent</button>
+          </section>
+
+          <section class="card" id="toolsCard">
+            <div class="card-head"><h2>Права инструментов</h2></div>
+            <p class="hint">
+              Право задаётся для пары «агент × инструмент»: «Запретить» блокирует вызов, «Спрашивать» требует
+              вашего согласия на каждый вызов, «Разрешить» исполняет сразу в пределах границ инструмента.
+              Изменение сохраняется сразу — кнопка «Сохранить» здесь не нужна.
+            </p>
+            <p class="hint" id="toolPermHint" hidden>Для части агентов права ещё не настроены — показаны значения по умолчанию.</p>
+            <label class="field perm-agent-field">
+              <span>Агент</span>
+              <select id="toolPermAgent"></select>
+            </label>
+            <div class="tool-perm-rows" id="toolPermRows"></div>
+          </section>
+
+          <section class="card" id="allowlistCard">
+            <div class="card-head"><h2>Белый список команд</h2></div>
+            <p class="hint">
+              Инструмент «Запуск команд» исполняет только программы из этого списка: абсолютный путь к EXE
+              и шаблон аргументов. Всё, что вне списка, блокируется. Аргументы — через пробел,
+              «*» означает «любой аргумент на этом месте», в кавычках — один токен с пробелами.
+            </p>
+            <div class="allowlist-rows" id="allowlistRows"></div>
+            <div class="emotion-add allowlist-add">
+              <input id="newAllowExe" type="text" spellcheck="false" placeholder="C:\Program Files\Git\bin\git.exe" />
+              <input id="newAllowArgs" type="text" spellcheck="false" placeholder="шаблон аргументов, например: status *" />
+              <button class="btn mini" id="addAllowBtn" type="button">Добавить</button>
+            </div>
+            <p class="hint allowlist-error" id="allowlistError" role="alert" hidden></p>
+          </section>
+        </section>
+
+        <!-- Вкладка: Поддержать проект -->
+        <section class="tab-panel" data-panel="support">
+          <section class="card">
+            <div class="card-head"><h2>Поддержать разработку</h2></div>
+            <p class="hint">
+              Glebus AI-Agent развивается без платежей внутри приложения: если хотите поддержать проект —
+              переведите на любой из адресов. Клик копирует адрес в буфер обмена; платежи и кошельки
+              внутри приложения не подключены.
+            </p>
+            <div class="support-grid" id="supportWallets"></div>
           </section>
         </section>
 
