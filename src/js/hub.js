@@ -22,6 +22,18 @@ import {
   normalizeHitbox,
   showToast,
 } from "./shared.js";
+import { HIDE_SAVE_TABS, TAB_META } from "./tabs.js";
+import { renderSupportCards } from "./support.js";
+import {
+  TOOLS,
+  createAllowlistController,
+  createToolPermissionRow,
+  hasPartialPermissions,
+  normalizeToolPermissions,
+  renderSkeletonRows,
+  saveToolPermission,
+  toAllowlistEntry,
+} from "./hubTools.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -116,6 +128,15 @@ const UI = {
   privacyModal: $("privacyModal"),
   privacyConfirm: $("privacyConfirm"),
   privacyCancel: $("privacyCancel"),
+  supportWallets: $("supportWallets"),
+  toolPermAgent: $("toolPermAgent"),
+  toolPermRows: $("toolPermRows"),
+  toolPermHint: $("toolPermHint"),
+  allowlistRows: $("allowlistRows"),
+  newAllowExe: $("newAllowExe"),
+  newAllowArgs: $("newAllowArgs"),
+  addAllowBtn: $("addAllowBtn"),
+  allowlistError: $("allowlistError"),
 };
 
 let config = null;
@@ -130,6 +151,8 @@ let pipetteActive = false;
 let previewState = null;
 // Drag ручек хитбокса на превью: {corner, pointerId} | null
 let hitboxDrag = null;
+/** Редактор белого списка команд; создаётся в renderAllowlistCard. */
+let allowlistController = null;
 
 /** @type {Record<string, {processed: string|null, original: string|null, ext: string}>} */
 const images = {};
@@ -138,19 +161,10 @@ const images = {};
 // Инициализация
 // ---------------------------------------------------------------------------
 
-const TAB_META = {
-  settings: ["Настройки", "Версия приложения и управление данными"],
-  agents: ["Агенты", "Управление агентами и их процессами"],
-  launch: ["Запуск", "Старт нового агента — с историей или с чистого листа"],
-  dialogs: ["Диалоги", "История переписок и статистика по токенам"],
-  editor: ["Редактор агента", "Внешность, эмоции, характер и подключение API"],
-  appearance: ["Персонализация", "Темы, цвета, размеры и расположение окон"],
-};
-
 function switchTab(tab) {
   document.querySelectorAll(".rail-btn[data-tab]").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
   document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("active", p.dataset.panel === tab));
-  UI.saveBtn.hidden = tab === "settings";
+  UI.saveBtn.hidden = HIDE_SAVE_TABS.has(tab);
   const meta = TAB_META[tab] || TAB_META.agents;
   if (UI.tabTitle) UI.tabTitle.textContent = meta[0];
   if (UI.tabSubtitle) UI.tabSubtitle.textContent = meta[1];
@@ -183,19 +197,19 @@ async function init() {
   bindEvents();
   bindTabs();
   bindSettings();
+  renderSupportCards(UI.supportWallets, { onCopy: copySupportAddress });
+  renderSkeletonRows(UI.toolPermRows, 4, "tool-perm-row skeleton-row");
+  renderSkeletonRows(UI.allowlistRows, 2, "allow-row skeleton-row");
 
   try {
     config = await invoke("load_config");
     editingAgentId = agentById(editingAgentId)?.id || "main";
-    applyConfigToUi(config);
-    await loadAllImages();
-    renderSizePreview();
-    await renderBackgroundPreview();
-    updateSession(config.session || {});
-    await refreshRunning();
-    await loadDialogs();
+    await bootstrapData();
   } catch (error) {
     showToast(`Не удалось загрузить настройки: ${error}`, true);
+    // Карточки прав и белого списка показывают ошибку с действием восстановления.
+    renderPermissionsCard();
+    renderAllowlistCard();
   }
 
   if (config?.privacy?.clipboard_enabled) {
@@ -205,6 +219,17 @@ async function init() {
   await listen("usage-updated", (event) => updateSession(event.payload || {}));
   await listen("instances-changed", async () => { await refreshRunning(); });
   await listen("chats-changed", async () => { await loadDialogs(); });
+}
+
+/** Загружает данные конфигурации во все экраны хаба, включая права и белый список. */
+async function bootstrapData() {
+  applyConfigToUi(config);
+  await loadAllImages();
+  renderSizePreview();
+  await renderBackgroundPreview();
+  updateSession(config.session || {});
+  await refreshRunning();
+  await loadDialogs();
 }
 
 function applyConfigToUi(cfg) {
@@ -249,6 +274,9 @@ function applyConfigToUi(cfg) {
 
   UI.clipboardToggle.checked = Boolean(cfg.privacy?.clipboard_enabled);
   UI.privacyState.textContent = UI.clipboardToggle.checked ? "включено" : "выключено";
+
+  renderPermissionsCard();
+  renderAllowlistCard();
 
   updateKeyHint();
 }
@@ -1308,6 +1336,160 @@ function bindSettings() {
   });
 }
 
+// ---------------------------------------------------------------------------
+// Права инструментов и белый список команд
+// ---------------------------------------------------------------------------
+
+function renderCardError(host, message, retry) {
+  if (!host) return;
+  host.replaceChildren();
+  const wrap = document.createElement("div");
+  wrap.className = "card-error";
+  const text = document.createElement("p");
+  text.textContent = message;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "btn mini ghost";
+  btn.textContent = "Повторить загрузку";
+  btn.addEventListener("click", () => {
+    btn.disabled = true;
+    retry()
+      .catch((error) => showToast(`Не удалось загрузить настройки: ${error}`, true))
+      .finally(() => { btn.disabled = false; });
+  });
+  wrap.append(text, btn);
+  host.appendChild(wrap);
+}
+
+async function reloadConfigAndRerender() {
+  config = await invoke("load_config");
+  editingAgentId = agentById(editingAgentId)?.id || "main";
+  await bootstrapData();
+  showToast("Настройки загружены");
+}
+
+function renderPermissionsCard() {
+  if (!config) {
+    renderCardError(UI.toolPermRows, "Агенты не загружены: не удалось прочитать config.json.", reloadConfigAndRerender);
+    return;
+  }
+  const agents = config.agents || [];
+  if (!agents.length) {
+    UI.toolPermRows.replaceChildren();
+    const empty = document.createElement("p");
+    empty.className = "muted allow-empty";
+    empty.textContent = "Агентов пока нет — создайте первого на вкладке «Агенты».";
+    UI.toolPermRows.appendChild(empty);
+    return;
+  }
+  if (UI.toolPermHint) UI.toolPermHint.hidden = !agents.some(hasPartialPermissions);
+  const selected = UI.toolPermAgent.value;
+  UI.toolPermAgent.replaceChildren(
+    ...agents.map((agent) => {
+      const option = document.createElement("option");
+      option.value = agent.id;
+      option.textContent = agent.name || agent.id;
+      return option;
+    })
+  );
+  if (agents.some((agent) => agent.id === selected)) UI.toolPermAgent.value = selected;
+  renderToolPermRows();
+}
+
+function renderToolPermRows() {
+  const agents = config?.agents || [];
+  const agent = agents.find((a) => a.id === UI.toolPermAgent.value) || agents[0];
+  if (!agent) {
+    UI.toolPermRows.replaceChildren();
+    return;
+  }
+  if (UI.toolPermAgent.value !== agent.id) UI.toolPermAgent.value = agent.id;
+  const perms = normalizeToolPermissions(agent.tool_permissions);
+  UI.toolPermRows.replaceChildren();
+  for (const tool of TOOLS) {
+    const { row, select } = createToolPermissionRow(tool, perms[tool.id]);
+    select.addEventListener("change", () => {
+      saveToolPermission(select, {
+        agentId: agent.id,
+        toolId: tool.id,
+        invoke,
+        onError: (error) => showToast(`Не удалось сохранить право «${tool.label}»: ${error}`, true),
+      });
+    });
+    UI.toolPermRows.appendChild(row);
+  }
+}
+
+function showAllowlistError(message) {
+  if (!UI.allowlistError) return;
+  if (!message) {
+    UI.allowlistError.hidden = true;
+    UI.allowlistError.textContent = "";
+    return;
+  }
+  UI.allowlistError.textContent = message;
+  UI.allowlistError.hidden = false;
+}
+
+function renderAllowlistCard() {
+  if (!config) {
+    renderCardError(UI.allowlistRows, "Белый список не загружен: не удалось прочитать config.json.", reloadConfigAndRerender);
+    return;
+  }
+  allowlistController = createAllowlistController({
+    host: UI.allowlistRows,
+    entries: config.command_allowlist,
+    invoke,
+    onValidationError: (message) => showAllowlistError(message),
+    onSaveError: (error) => showToast(`Не удалось сохранить белый список: ${error}`, true),
+    onSaved: () => {
+      showAllowlistError("");
+      showToast("Белый список команд обновлён");
+    },
+  });
+  allowlistController.render();
+}
+
+async function addAllowlistEntry() {
+  const result = toAllowlistEntry(UI.newAllowExe.value, UI.newAllowArgs.value);
+  if (result.error) {
+    UI.newAllowExe.classList.add("invalid");
+    UI.newAllowExe.setAttribute("title", result.error);
+    showAllowlistError(result.error);
+    return;
+  }
+  UI.newAllowExe.classList.remove("invalid");
+  const added = await allowlistController?.add(result.entry);
+  if (added) {
+    UI.newAllowExe.value = "";
+    UI.newAllowArgs.value = "";
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Поддержка проекта
+// ---------------------------------------------------------------------------
+
+function selectElementText(el) {
+  if (!el || !document.createRange) return;
+  const range = document.createRange();
+  range.selectNodeContents(el);
+  const selection = window.getSelection();
+  selection?.removeAllRanges();
+  selection?.addRange(range);
+}
+
+/** Копирует ровно ту строку, что показана на карточке; успех — только после записи. */
+async function copySupportAddress(wallet) {
+  try {
+    await invoke("copy_text_to_clipboard", { text: wallet.address });
+    showToast(`Адрес ${wallet.label} скопирован в буфер обмена`);
+  } catch (error) {
+    showToast(`Не удалось скопировать: ${error} — выделите адрес и скопируйте вручную`, true);
+    selectElementText(UI.supportWallets?.querySelector(`[data-wallet="${wallet.id}"] .support-address`));
+  }
+}
+
 function bindTabs() {
   document.querySelectorAll(".rail-btn[data-tab]").forEach((btn) => {
     btn.addEventListener("click", () => switchTab(btn.dataset.tab));
@@ -1806,6 +1988,17 @@ function bindEvents() {
     UI.clipboardToggle.checked = false;
     UI.privacyModal.classList.add("hidden");
   });
+
+  UI.toolPermAgent?.addEventListener("change", renderToolPermRows);
+  UI.addAllowBtn?.addEventListener("click", () => addAllowlistEntry());
+  for (const el of [UI.newAllowExe, UI.newAllowArgs]) {
+    el?.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        addAllowlistEntry();
+      }
+    });
+  }
 
   UI.sessionReset.addEventListener("click", async () => {
     try {

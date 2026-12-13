@@ -18,6 +18,18 @@ use tauri::{
     webview::WebviewWindowBuilder,
     AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewWindow, WindowEvent,
 };
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+
+pub mod tools;
+
+use tools::consent::{ConsentRequest, ConsentStore};
+use tools::fs_boundary::ProtectedDirs;
+use tools::permission::{normalize_tool_permissions, Permission, PermissionTable};
+use tools::pipeline::{LoopLimits, ProviderConfig};
+use tools::run_command::AllowlistEntry;
+use tools::ToolHost;
+
+mod overlay_mask;
 
 // ---------------------------------------------------------------------------
 // Системное состояние (секреты живут только в памяти)
@@ -37,7 +49,12 @@ struct AppState {
     /// чтения/парсинга/нормализации на каждый чих (position_chat_for дёргался на каждый Moved).
     config_cache: Mutex<Option<((u64, u64), Value)>>,
     /// Кэш chats.json тем же ключом: save_chat/list_chats больше не перечитывают файл целиком.
+    #[allow(clippy::type_complexity)]
     chats_cache: Mutex<Option<((u64, u64), Vec<Value>)>>,
+    /// Активные выполнения конвейера инструментов: ключ «inst:{id}»/«chat:{id}» → флаг отмены.
+    /// Скрытие, удаление чата или остановка агента выставляют флаг — конвейер
+    /// и его дочерние процессы останавливаются.
+    active_runs: Mutex<HashMap<String, Arc<AtomicBool>>>,
 }
 
 #[derive(Default)]
@@ -46,9 +63,23 @@ struct InstanceState {
     sprite_top: Option<f64>,
     /// Текст из буфера для этого инстанса (ожидание открытия чата).
     pending_clipboard: Option<String>,
-    /// Хитбокс в физических px относительно левого верха окна оверлея: (left, top, right, bottom).
-    /// Используется фоновым потоком hit-test: клики вне этого прямоугольника окно пропускает сквозь.
-    hitbox: Option<(i32, i32, i32, i32)>,
+    /// Единая маска попадания: повёрнутый силуэт спрайта + лампочка, физические px
+    /// окна. По ней WM_NCHITTEST и фоновый watcher решают, пропускать ли клики
+    /// сквозь окно дальше или оставить окно активным. Та же геометрия задаёт
+    /// оконный регион (отрисовку) — см. prepare_mask_update.
+    #[allow(clippy::type_complexity)]
+    mask: Option<Arc<Vec<(i32, i32, i32, i32)>>>,
+    /// Силуэт спрайта (замер альфы от оверлея) и счётчик его версий.
+    silhouette: Option<Arc<overlay_mask::Silhouette>>,
+    silhouette_version: u64,
+    /// Угол спрайта (градусы) и видимость лампочки — присылаются оверлеем на каждом кадре движения.
+    angle: f64,
+    bulb_visible: bool,
+    /// Метрики окна оверлея (logical px) — заполняет apply_geometry_for.
+    mask_metrics: Option<MaskMetrics>,
+    metrics_version: u64,
+    /// Ключ кэша маски: пересборка только при изменении одной из компонент.
+    mask_key: Option<overlay_mask::MaskKey>,
     /// HWND окна оверлея (как isize) — кэшируется в момент создания окна (main thread),
     /// чтобы фоновый поток не делал вызовов Tauri API (is_visible/outer_position/hwnd),
     /// которые ходят в main thread и могут deadlock'нуть со стартом приложения.
@@ -57,11 +88,35 @@ struct InstanceState {
     /// и из оверлея при перетаскивании/полёте (set_hitbox_metrics).
     win_x: i32,
     win_y: i32,
-    /// Агент сейчас удерживается (перетаскивание): регион окна зафиксирован на хитбоксе.
+    /// Агент сейчас удерживается (перетаскивание): hit-test не должен разрывать захват.
     held: bool,
     /// Прямоугольники текущего оконного региона (SetWindowRgn) в физических px окна.
     /// Служит ключом дедупликации: регион пересоздаётся только при реальном изменении.
     region_rects: Vec<(i32, i32, i32, i32)>,
+}
+
+/// Метрики окна оверлея в logical px, нужные для расчёта маски.
+#[derive(Clone, Copy)]
+struct MaskMetrics {
+    size: f64,
+    side: f64,
+    top: f64,
+    scale: f64,
+    win_w: f64,
+    win_h: f64,
+}
+
+impl MaskMetrics {
+    /// Центр вращения спрайта — CSS transform-origin 50% 15% рамки size×size.
+    fn pivot(&self) -> (f64, f64) {
+        (self.side + self.size / 2.0, self.top + self.size * 0.15)
+    }
+
+    /// Прямоугольник лампочки (logical): CSS .bulb — 40×40 над макушкой.
+    fn bulb_rect(&self) -> [f64; 4] {
+        let cx = self.side + self.size / 2.0;
+        [cx - 20.0, self.top - 52.0, cx + 20.0, self.top - 12.0]
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -127,6 +182,10 @@ fn default_config() -> Value {
             "radius": 16
         },
         "agents": [],
+        "command_allowlist": [],
+        "search": {
+            "brave_key": ""
+        },
         "session": {
             "input_tokens": 0,
             "output_tokens": 0,
@@ -151,7 +210,8 @@ fn install_root() -> Option<PathBuf> {
 #[tauri::command]
 fn open_data_dir(app: AppHandle) -> Result<(), String> {
     let dir = app_data_dir(&app);
-    fs::create_dir_all(&dir).map_err(|error| format!("Не удалось создать папку данных: {error}"))?;
+    fs::create_dir_all(&dir)
+        .map_err(|error| format!("Не удалось создать папку данных: {error}"))?;
     #[cfg(windows)]
     {
         // Приложение не должно стартовать через explorer: передаём путь отдельным аргументом.
@@ -163,13 +223,15 @@ fn open_data_dir(app: AppHandle) -> Result<(), String> {
     }
     #[cfg(not(windows))]
     {
-        return Err("Открытие папки доступно только в Windows.".into());
+        Err("Открытие папки доступно только в Windows.".into())
     }
 }
 
 #[tauri::command]
 fn uninstall_app(app: AppHandle, window: WebviewWindow, remove_data: bool) -> Result<(), String> {
-    if window.label() != "hub" { return Err("Откройте настройки в главном окне.".into()); }
+    if window.label() != "hub" {
+        return Err("Откройте настройки в главном окне.".into());
+    }
     let root = install_root().ok_or("Для этой копии приложения мастер удаления недоступен.")?;
     let helper = root.join("Uninstall.exe");
     if !helper.is_file() || !root.join("Data").join(".glebus").is_file() {
@@ -184,7 +246,9 @@ fn uninstall_app(app: AppHandle, window: WebviewWindow, remove_data: bool) -> Re
 }
 
 fn app_data_dir(app: &AppHandle) -> PathBuf {
-    if let Some(root) = install_root() { return root.join("Data"); }
+    if let Some(root) = install_root() {
+        return root.join("Data");
+    }
     app.path()
         .app_data_dir()
         .unwrap_or_else(|_| PathBuf::from("."))
@@ -276,6 +340,43 @@ fn normalize_config(cfg: &mut Value) {
     normalize_character_emotions(cfg);
     normalize_agents(cfg);
     normalize_appearance(cfg);
+    normalize_command_allowlist(cfg);
+    normalize_search(cfg);
+}
+
+/// Белый список команд: остаются только записи с абсолютным EXE и корректным
+/// шаблоном аргументов (звёздочка — только последним элементом).
+fn normalize_command_allowlist(cfg: &mut Value) {
+    let raw = cfg
+        .get("command_allowlist")
+        .cloned()
+        .unwrap_or_else(|| json!([]));
+    let mut cleaned: Vec<AllowlistEntry> = Vec::new();
+    if let Some(items) = raw.as_array() {
+        for item in items {
+            let Ok(entry) = serde_json::from_value::<AllowlistEntry>(item.clone()) else {
+                continue;
+            };
+            if tools::run_command::validate_entry(&entry).is_ok() {
+                cleaned.push(entry);
+            }
+        }
+    }
+    cfg["command_allowlist"] = serde_json::to_value(&cleaned).unwrap_or_else(|_| json!([]));
+}
+
+/// Секция поиска: ключ Brave (литерал или env:ИМЯ) с разумным лимитом длины.
+fn normalize_search(cfg: &mut Value) {
+    if !cfg.get("search").map(Value::is_object).unwrap_or(false) {
+        cfg["search"] = json!({});
+    }
+    let key = cfg["search"]["brave_key"]
+        .as_str()
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+    let capped: String = key.chars().take(256).collect();
+    cfg["search"]["brave_key"] = json!(capped);
 }
 
 fn sanitize_plain_id(raw: &str) -> Option<String> {
@@ -322,23 +423,45 @@ fn default_agent_character(cfg: &Value) -> Value {
 }
 
 fn normalize_agent_emotions(agent: &mut Value, fallback: &Value) {
-    let source = if agent.get("emotions").and_then(Value::as_array).map(|a| !a.is_empty()).unwrap_or(false) {
+    let source = if agent
+        .get("emotions")
+        .and_then(Value::as_array)
+        .map(|a| !a.is_empty())
+        .unwrap_or(false)
+    {
         agent.get("emotions").cloned().unwrap()
     } else {
-        fallback.get("emotions").cloned().unwrap_or_else(|| json!([]))
+        fallback
+            .get("emotions")
+            .cloned()
+            .unwrap_or_else(|| json!([]))
     };
     let mut cleaned: Vec<Value> = Vec::new();
     let mut ids: HashSet<String> = HashSet::new();
     if let Some(items) = source.as_array() {
         for item in items {
-            let Some(id) = item.get("id").and_then(Value::as_str).and_then(sanitize_plain_id) else { continue; };
-            if !ids.insert(id.clone()) { continue; }
-            let name = sanitize_emotion_name(item.get("name").and_then(Value::as_str).unwrap_or(""));
+            let Some(id) = item
+                .get("id")
+                .and_then(Value::as_str)
+                .and_then(sanitize_plain_id)
+            else {
+                continue;
+            };
+            if !ids.insert(id.clone()) {
+                continue;
+            }
+            let name =
+                sanitize_emotion_name(item.get("name").and_then(Value::as_str).unwrap_or(""));
             cleaned.push(json!({ "id": id, "name": name }));
         }
     }
     if cleaned.is_empty() {
-        for (id, name) in [("idle", "Обычный"), ("thinking", "Думает"), ("happy", "Радуется"), ("angry", "Злится")] {
+        for (id, name) in [
+            ("idle", "Обычный"),
+            ("thinking", "Думает"),
+            ("happy", "Радуется"),
+            ("angry", "Злится"),
+        ] {
             ids.insert(id.to_string());
             cleaned.push(json!({ "id": id, "name": name }));
         }
@@ -349,10 +472,14 @@ fn normalize_agent_emotions(agent: &mut Value, fallback: &Value) {
     agent["emotions"] = Value::Array(cleaned);
     if !agent["images"].is_object() {
         agent["images"] = fallback.get("images").cloned().unwrap_or_else(|| json!({}));
-        if !agent["images"].is_object() { agent["images"] = json!({}); }
+        if !agent["images"].is_object() {
+            agent["images"] = json!({});
+        }
     }
     if !agent["background"].is_object() {
-        agent["background"] = fallback.get("background").cloned().unwrap_or_else(|| json!({"mode":"auto","key_color":"#FFFFFF","tolerance":24,"edge_band":30}));
+        agent["background"] = fallback.get("background").cloned().unwrap_or_else(
+            || json!({"mode":"auto","key_color":"#FFFFFF","tolerance":24,"edge_band":30}),
+        );
     }
 }
 
@@ -362,8 +489,16 @@ fn normalize_agents(cfg: &mut Value) {
     let mut cleaned: Vec<Value> = Vec::new();
     let mut ids: HashSet<String> = HashSet::new();
     for item in raw_items {
-        let Some(id) = item.get("id").and_then(Value::as_str).and_then(sanitize_plain_id) else { continue; };
-        if !ids.insert(id.clone()) { continue; }
+        let Some(id) = item
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(sanitize_plain_id)
+        else {
+            continue;
+        };
+        if !ids.insert(id.clone()) {
+            continue;
+        }
         let name = sanitize_agent_name(item.get("name").and_then(Value::as_str).unwrap_or(""));
         let created_at = item.get("created_at").and_then(Value::as_u64).unwrap_or(0);
         let mut agent = json!({
@@ -386,7 +521,19 @@ fn normalize_agents(cfg: &mut Value) {
         if agent["grumpy_mode"].is_null() {
             agent["grumpy_mode"] = json!(cfg["persona"]["grumpy_mode"].as_bool().unwrap_or(false));
         }
-        if agent["last_chat_id"].is_null() { agent["last_chat_id"] = Value::Null; }
+        if agent["last_chat_id"].is_null() {
+            agent["last_chat_id"] = Value::Null;
+        }
+        // Права инструментов и корень файлов: известные инструменты — их значения,
+        // неизвестные/невалидные значения отбрасываются (при отсутствии — умолчания).
+        agent["tool_permissions"] = normalize_tool_permissions(item.get("tool_permissions"));
+        agent["tool_root"] = item
+            .get("tool_root")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| json!(s))
+            .unwrap_or(Value::Null);
         normalize_agent_emotions(&mut agent, &fallback);
         cleaned.push(agent);
     }
@@ -398,22 +545,80 @@ fn normalize_agents(cfg: &mut Value) {
             "pos_x": fallback["pos_x"], "pos_y": fallback["pos_y"],
             "system_prompt": cfg["persona"]["system_prompt"].as_str().unwrap_or(""),
             "grumpy_mode": cfg["persona"]["grumpy_mode"].as_bool().unwrap_or(false),
-            "last_chat_id": Value::Null
+            "last_chat_id": Value::Null,
+            "tool_permissions": normalize_tool_permissions(None),
+            "tool_root": Value::Null
         }));
     }
     cfg["agents"] = Value::Array(cleaned);
 }
 
+/// Точный поиск агента по ID — БЕЗ подстановки первого профиля.
+fn find_agent_exact<'a>(cfg: &'a Value, agent_id: &str) -> Option<&'a Value> {
+    cfg.get("agents")
+        .and_then(Value::as_array)
+        .and_then(|items| {
+            items
+                .iter()
+                .find(|item| item.get("id").and_then(Value::as_str) == Some(agent_id))
+        })
+}
+
+/// Входящие агенты сохраняются без прав инструментов: значение переносится из
+/// АКТУАЛЬНОГО конфига, поэтому устаревшее сохранение из Хаба не может
+/// откатить права, заданные точечной командой. Чистая функция — покрыта тестами.
+fn preserve_tool_permissions(current: &Value, incoming: Vec<Value>) -> Vec<Value> {
+    incoming
+        .into_iter()
+        .map(|mut agent| {
+            if let Some(obj) = agent.as_object_mut() {
+                obj.remove("tool_permissions");
+            }
+            if let Some(id) = agent.get("id").and_then(Value::as_str).map(str::to_string) {
+                if let Some(current_agent) = find_agent_exact(current, &id) {
+                    if let Some(perms) = current_agent.get("tool_permissions") {
+                        agent["tool_permissions"] = perms.clone();
+                    }
+                }
+            }
+            agent
+        })
+        .collect()
+}
+
+fn find_agent_exact_mut<'a>(cfg: &'a mut Value, agent_id: &str) -> Option<&'a mut Value> {
+    cfg.get_mut("agents")
+        .and_then(Value::as_array_mut)
+        .and_then(|items| {
+            items
+                .iter_mut()
+                .find(|item| item.get("id").and_then(Value::as_str) == Some(agent_id))
+        })
+}
+
 fn find_agent<'a>(cfg: &'a Value, agent_id: &str) -> Option<&'a Value> {
-    cfg.get("agents").and_then(Value::as_array).and_then(|items| {
-        items.iter().find(|item| item.get("id").and_then(Value::as_str) == Some(agent_id))
-    }).or_else(|| cfg.get("agents").and_then(Value::as_array).and_then(|items| items.first()))
+    cfg.get("agents")
+        .and_then(Value::as_array)
+        .and_then(|items| {
+            items
+                .iter()
+                .find(|item| item.get("id").and_then(Value::as_str) == Some(agent_id))
+        })
+        .or_else(|| {
+            cfg.get("agents")
+                .and_then(Value::as_array)
+                .and_then(|items| items.first())
+        })
 }
 
 fn find_agent_mut<'a>(cfg: &'a mut Value, agent_id: &str) -> Option<&'a mut Value> {
-    cfg.get_mut("agents").and_then(Value::as_array_mut).and_then(|items| {
-        items.iter_mut().find(|item| item.get("id").and_then(Value::as_str) == Some(agent_id))
-    })
+    cfg.get_mut("agents")
+        .and_then(Value::as_array_mut)
+        .and_then(|items| {
+            items
+                .iter_mut()
+                .find(|item| item.get("id").and_then(Value::as_str) == Some(agent_id))
+        })
 }
 
 fn agent_character_value(cfg: &Value, agent_id: &str) -> Value {
@@ -431,7 +636,9 @@ fn agent_character_value(cfg: &Value, agent_id: &str) -> Value {
 }
 
 fn resolve_agent_id(agent_id: Option<String>) -> String {
-    agent_id.and_then(|v| sanitize_plain_id(&v)).unwrap_or_else(|| "main".to_string())
+    agent_id
+        .and_then(|v| sanitize_plain_id(&v))
+        .unwrap_or_else(|| "main".to_string())
 }
 
 fn image_file_key(agent_id: &str, emotion: &str) -> String {
@@ -475,7 +682,9 @@ fn normalize_appearance(cfg: &mut Value) {
                 "preset" => app
                     .get(key)
                     .and_then(Value::as_str)
-                    .map(|v| ["matte", "ocean", "sunset", "forest", "graphite", "custom"].contains(&v))
+                    .map(|v| {
+                        ["matte", "ocean", "sunset", "forest", "graphite", "custom"].contains(&v)
+                    })
                     .unwrap_or(false),
                 _ => app
                     .get(key)
@@ -492,7 +701,11 @@ fn normalize_appearance(cfg: &mut Value) {
                 app.insert(key.to_string(), json!(normalized));
             }
         }
-        let clamp_i = |app: &mut serde_json::Map<String, Value>, key: &str, fallback: i64, min: i64, max: i64| {
+        let clamp_i = |app: &mut serde_json::Map<String, Value>,
+                       key: &str,
+                       fallback: i64,
+                       min: i64,
+                       max: i64| {
             let value = app
                 .get(key)
                 .and_then(Value::as_i64)
@@ -562,6 +775,17 @@ fn read_chats(app: &AppHandle) -> Vec<Value> {
 
 fn write_chats(app: &AppHandle, chats: &[Value]) -> Result<(), String> {
     let path = chats_path(app);
+    // Защита от потери данных: если существующий файл повреждён — запись
+    // блокируется; настройки по умолчанию никогда не подменяют чаты.
+    if path.exists() {
+        let existing = fs::read_to_string(&path).unwrap_or_default();
+        if serde_json::from_str::<Value>(&existing).is_err() {
+            return Err(
+                "chats.json повреждён — запись заблокирована, чтобы не потерять диалоги. Восстановите файл вручную."
+                    .to_string(),
+            );
+        }
+    }
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
             .map_err(|error| format!("Не удалось создать папку данных: {error}"))?;
@@ -602,10 +826,26 @@ fn normalize_chat_value(raw: &Value) -> Option<Value> {
                 .iter()
                 .filter_map(|item| {
                     let role = item.get("role").and_then(Value::as_str)?;
+                    let content = item.get("content").and_then(Value::as_str).unwrap_or("");
+                    if role == "tool" {
+                        // Протокол инструмента: сохраняется с ID вызова;
+                        // без ID сообщение не восстанавливается.
+                        let tool_call_id = item
+                            .get("tool_call_id")
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        if tool_call_id.is_empty() {
+                            return None;
+                        }
+                        return Some(json!({
+                            "role": "tool",
+                            "tool_call_id": tool_call_id,
+                            "content": content
+                        }));
+                    }
                     if !["user", "assistant", "system"].contains(&role) {
                         return None;
                     }
-                    let content = item.get("content").and_then(Value::as_str).unwrap_or("");
                     Some(json!({ "role": role, "content": content }))
                 })
                 .collect::<Vec<Value>>()
@@ -617,6 +857,7 @@ fn normalize_chat_value(raw: &Value) -> Option<Value> {
         "title": title,
         "titleManuallySet": raw.get("titleManuallySet").and_then(Value::as_bool).unwrap_or(false),
         "messages": messages,
+        "plan": tools::task_plan::normalize_plan(raw.get("plan").unwrap_or(&Value::Null)),
         "inputTokens": raw.get("inputTokens").and_then(Value::as_u64).unwrap_or(0),
         "outputTokens": raw.get("outputTokens").and_then(Value::as_u64).unwrap_or(0),
         "cost": raw.get("cost").and_then(Value::as_f64).unwrap_or(0.0),
@@ -744,9 +985,7 @@ fn normalize_character_emotions(cfg: &mut Value) {
         if !valid || ids.iter().any(|value| value == &id) {
             continue;
         }
-        let name = sanitize_emotion_name(
-            item.get("name").and_then(Value::as_str).unwrap_or(""),
-        );
+        let name = sanitize_emotion_name(item.get("name").and_then(Value::as_str).unwrap_or(""));
         ids.push(id.clone());
         cleaned.push(json!({ "id": id, "name": name }));
     }
@@ -846,7 +1085,12 @@ fn data_url_for_file(path: &Path) -> Result<String, String> {
     ))
 }
 
-fn save_image(originals: bool, app: &AppHandle, emotion: &str, data_url: &str) -> Result<String, String> {
+fn save_image(
+    originals: bool,
+    app: &AppHandle,
+    emotion: &str,
+    data_url: &str,
+) -> Result<String, String> {
     let (ext, bytes) = decode_data_url(data_url)?;
     let dir = if originals {
         originals_dir(app)
@@ -857,14 +1101,24 @@ fn save_image(originals: bool, app: &AppHandle, emotion: &str, data_url: &str) -
         .map_err(|error| format!("Не удалось создать папку изображений: {error}"))?;
     remove_existing(&dir, emotion);
     let path = dir.join(format!("{emotion}.{ext}"));
-    fs::write(&path, bytes).map_err(|error| format!("Не удалось сохранить изображение: {error}"))?;
+    fs::write(&path, bytes)
+        .map_err(|error| format!("Не удалось сохранить изображение: {error}"))?;
     Ok(ext)
 }
 
-fn record_agent_image(app: &AppHandle, agent_id: &str, emotion: &str, ext: &str) -> Result<(), String> {
+fn record_agent_image(
+    app: &AppHandle,
+    agent_id: &str,
+    emotion: &str,
+    ext: &str,
+) -> Result<(), String> {
     let mut cfg = read_config(app);
     // legacy {emotion}.ext
-    if let Some(images) = cfg.get_mut("character").and_then(|c| c.get_mut("images")).and_then(Value::as_object_mut) {
+    if let Some(images) = cfg
+        .get_mut("character")
+        .and_then(|c| c.get_mut("images"))
+        .and_then(Value::as_object_mut)
+    {
         images.insert(emotion.to_string(), json!(ext));
     }
     if let Some(agent) = find_agent_mut(&mut cfg, agent_id) {
@@ -875,16 +1129,29 @@ fn record_agent_image(app: &AppHandle, agent_id: &str, emotion: &str, ext: &str)
     write_config(app, &cfg)
 }
 
-fn load_agent_image(app: &AppHandle, dir_is_originals: bool, agent_id: &str, emotion: &str) -> Option<String> {
+fn load_agent_image(
+    app: &AppHandle,
+    dir_is_originals: bool,
+    agent_id: &str,
+    emotion: &str,
+) -> Option<String> {
     let emotion = sanitize_emotion_id(emotion).ok()?;
-    let dir = if dir_is_originals { originals_dir(app) } else { images_dir(app) };
+    let dir = if dir_is_originals {
+        originals_dir(app)
+    } else {
+        images_dir(app)
+    };
     let key = image_file_key(agent_id, &emotion);
     if let Some(path) = find_image(&dir, &key) {
-        if let Ok(url) = data_url_for_file(&path) { return Some(url); }
+        if let Ok(url) = data_url_for_file(&path) {
+            return Some(url);
+        }
     }
     if agent_id == "main" {
         if let Some(path) = find_image(&dir, &emotion) {
-            if let Ok(url) = data_url_for_file(&path) { return Some(url); }
+            if let Ok(url) = data_url_for_file(&path) {
+                return Some(url);
+            }
         }
     }
     None
@@ -922,11 +1189,7 @@ fn emotion_reminder(names: &[String]) -> String {
 
 const GRUMPY_MODE_INSTRUCTION: &str = "\n\n[АКТИВЕН РЕЖИМ ВРЕДИНЫ]: Веди себя немного ворчливо, саркастично и капризно, словно тебя оторвали от важного отдыха, но при этом всё равно честно и точно помогай пользователю с его задачей. Для ворчания выбирай эмоцию с раздражённым или недовольным оттенком.";
 
-fn build_system_prompt(
-    user_prompt: &str,
-    grumpy_mode: bool,
-    emotion_names: &[String],
-) -> String {
+fn build_system_prompt(user_prompt: &str, grumpy_mode: bool, emotion_names: &[String]) -> String {
     let base = user_prompt.trim();
     let base = if base.is_empty() {
         "Ты — полезный настольный ИИ-помощник."
@@ -986,6 +1249,13 @@ struct ChatRequest {
     emotions: Vec<String>,
     system_prompt: String,
     grumpy_mode: bool,
+    /// Агент, от имени которого идёт диалог (PR 2 передаёт agentId);
+    /// без него агент выводится из фактического окна.
+    #[serde(default, alias = "agentId")]
+    agent_id: Option<String>,
+    /// Диалог, к которому привязаны инструменты (план задач, история tool-сообщений).
+    #[serde(default, alias = "chatId")]
+    chat_id: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -995,6 +1265,9 @@ struct ChatResult {
     input_tokens: u64,
     output_tokens: u64,
     model: String,
+    /// Журнал событий инструментов (что уже изменилось — показывается при отмене).
+    #[serde(default)]
+    tool_events: Vec<Value>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1018,7 +1291,7 @@ fn load_config(app: AppHandle) -> Result<Value, String> {
 fn save_config(app: AppHandle, config: Value) -> Result<Value, String> {
     let mut current = read_config(&app);
 
-    for section in ["api", "persona", "privacy", "appearance"] {
+    for section in ["api", "persona", "privacy", "appearance", "search"] {
         if let Some(incoming) = config.get(section) {
             if let Some(slot) = current.get_mut(section) {
                 deep_merge(slot, incoming);
@@ -1057,10 +1330,16 @@ fn save_config(app: AppHandle, config: Value) -> Result<Value, String> {
     }
 
     if let Some(agents) = config.get("agents").and_then(Value::as_array) {
-        current["agents"] = Value::Array(agents.clone());
+        // Права инструментов — собственность точечной команды set_tool_permission:
+        // устаревшее общее сохранение не может их откатить.
+        current["agents"] = Value::Array(preserve_tool_permissions(&current, agents.clone()));
     }
     // Синхронизируем legacy character/persona с первым (main) агентом.
-    if let Some(first) = current["agents"].as_array().and_then(|a| a.first()).cloned() {
+    if let Some(first) = current["agents"]
+        .as_array()
+        .and_then(|a| a.first())
+        .cloned()
+    {
         current["character"]["size"] = first.get("size").cloned().unwrap_or(json!(160));
         current["character"]["emotions"] = first.get("emotions").cloned().unwrap_or(json!([]));
         current["character"]["background"] = first.get("background").cloned().unwrap_or(json!({}));
@@ -1093,8 +1372,8 @@ fn set_session_api_key(state: tauri::State<'_, AppState>, key: String) {
 #[tauri::command]
 fn read_image_file(path: String) -> Result<String, String> {
     let path = PathBuf::from(path);
-    let metadata = fs::metadata(&path)
-        .map_err(|error| format!("Не удалось открыть файл: {error}"))?;
+    let metadata =
+        fs::metadata(&path).map_err(|error| format!("Не удалось открыть файл: {error}"))?;
     if metadata.len() > 25 * 1024 * 1024 {
         return Err("Файл больше 25 МБ".to_string());
     }
@@ -1150,7 +1429,11 @@ fn get_original_image(app: AppHandle, emotion: String, agent_id: Option<String>)
 }
 
 #[tauri::command]
-fn clear_emotion_image(app: AppHandle, emotion: String, agent_id: Option<String>) -> Result<(), String> {
+fn clear_emotion_image(
+    app: AppHandle,
+    emotion: String,
+    agent_id: Option<String>,
+) -> Result<(), String> {
     let emotion = sanitize_emotion_id(&emotion)?;
     let agent_id = resolve_agent_id(agent_id);
     let key = image_file_key(&agent_id, &emotion);
@@ -1170,14 +1453,14 @@ fn clear_emotion_image(app: AppHandle, emotion: String, agent_id: Option<String>
 
 #[tauri::command]
 async fn chat_completion(
+    app: AppHandle,
     state: tauri::State<'_, AppState>,
+    window: WebviewWindow,
     request: ChatRequest,
 ) -> Result<ChatResult, String> {
     let model = request.model.trim().to_string();
     if model.is_empty() {
-        return Err(
-            "Не указано название/ID модели. Проверьте настройки в Хабе.".to_string(),
-        );
+        return Err("Не указано название/ID модели. Проверьте настройки в Хабе.".to_string());
     }
 
     let base_url = normalize_base_url(&request.base_url);
@@ -1197,8 +1480,7 @@ async fn chat_completion(
         if name.is_empty() {
             return Err("Укажите имя переменной окружения после env:".to_string());
         }
-        std::env::var(&name)
-            .map_err(|_| format!("Переменная окружения {name} не найдена"))?
+        std::env::var(&name).map_err(|_| format!("Переменная окружения {name} не найдена"))?
     } else if !key_setting.is_empty() {
         key_setting
     } else if !session_key.is_empty() {
@@ -1207,8 +1489,7 @@ async fn chat_completion(
         "local-no-key".to_string()
     } else {
         return Err(
-            "Не указан API Key. Откройте Хаб и введите ключ или env:ИМЯ_ПЕРЕМЕННОЙ."
-                .to_string(),
+            "Не указан API Key. Откройте Хаб и введите ключ или env:ИМЯ_ПЕРЕМЕННОЙ.".to_string(),
         );
     };
 
@@ -1250,63 +1531,297 @@ async fn chat_completion(
         format!("{base_url}/chat/completions")
     };
 
-    // Один клиент на процесс: раньше новый Client на каждый запрос = новые TLS-рукопожатия
-    // и ноль переиспользования соединений (плюс второй запрос на заголовок диалога).
-    static HTTP_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
-    let client = HTTP_CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .timeout(Duration::from_secs(90))
-            .pool_idle_timeout(Duration::from_secs(90))
-            .build()
-            .expect("HTTP-клиент всегда собирается на чистом builder")
-    });
-
-    let response = client
-        .post(&endpoint)
-        .bearer_auth(&api_key)
-        .json(&json!({ "model": model, "messages": payload }))
-        .send()
-        .await
-        .map_err(|error| {
-            format!(
-                "Не удалось подключиться к API ({base_url}). Проверьте интернет или Base URL.\nДетали: {error}"
-            )
-        })?;
-
-    let status = response.status();
-    let body = response.text().await.unwrap_or_default();
-    if !status.is_success() {
-        return Err(format!(
-            "Сервер API вернул ошибку {}: {}",
-            status.as_u16(),
-            truncate(&body, 700)
-        ));
-    }
-
-    let parsed: Value = serde_json::from_str(&body)
-        .map_err(|error| format!("Некорректный ответ API: {error}"))?;
-
-    let content = match &parsed["choices"][0]["message"]["content"] {
-        Value::String(text) => text.clone(),
-        Value::Array(parts) => parts
-            .iter()
-            .filter_map(|part| part["text"].as_str())
-            .collect::<Vec<_>>()
-            .join(""),
-        _ => String::new(),
+    let provider = ProviderConfig {
+        url: endpoint,
+        api_key,
+        model: model.clone(),
+        timeout: Duration::from_secs(90),
     };
 
+    // Контекст инструментов: точный профиль агента и владелец чата — без
+    // подстановки первого агента и без переиспользования чужого диалога.
+    // title_only — служебный запрос заголовка: инструменты не участвуют.
+    let cfg = read_config(&app);
+    let agent_id = resolve_agent_for_tools(&window, request.agent_id.as_deref(), &cfg);
+    let chat_owned = match (&request.chat_id, &agent_id) {
+        (None, Some(_)) => true,
+        (Some(chat_id), Some(agent_id)) => chat_belongs_to_agent(&app, chat_id, agent_id),
+        _ => false,
+    };
+    let tools_active = !request.title_only && agent_id.is_some() && chat_owned;
+
+    if !tools_active {
+        let output = tools::pipeline::run_plain_chat(&provider, payload).await?;
+        return Ok(ChatResult {
+            content: output.content,
+            input_tokens: output.input_tokens,
+            output_tokens: output.output_tokens,
+            model,
+            tool_events: Vec::new(),
+        });
+    }
+
+    let agent_id = agent_id.unwrap_or_default();
+    // Регистрация флага отмены: «Стоп», скрытие, удаление чата или остановка
+    // агента выставляют его — конвейер прекращает шаги и прерывает процессы.
+    let cancel = Arc::new(AtomicBool::new(false));
+    register_active_run(
+        &state,
+        Some(&agent_id),
+        request.chat_id.as_deref(),
+        Arc::clone(&cancel),
+    );
+    let host: Arc<dyn ToolHost> = Arc::new(TauriHost::new(
+        app.clone(),
+        window.label().to_string(),
+        Arc::clone(&cancel),
+    ));
+    let result = tools::pipeline::run_with_tools(
+        &provider,
+        payload,
+        host,
+        &agent_id,
+        request.chat_id.as_deref(),
+        LoopLimits::default(),
+    )
+    .await;
+    unregister_active_run(&state, Some(&agent_id), request.chat_id.as_deref());
+
+    // Сырые результаты и согласия на диск не пишутся: журнал событий уходит
+    // только вызывающему окну (JS решает, что показать).
+    let output = result?;
     Ok(ChatResult {
-        content,
-        input_tokens: parsed["usage"]["prompt_tokens"].as_u64().unwrap_or(0),
-        output_tokens: parsed["usage"]["completion_tokens"].as_u64().unwrap_or(0),
+        content: output.content,
+        input_tokens: output.input_tokens,
+        output_tokens: output.output_tokens,
         model,
+        tool_events: output.tool_events,
     })
+}
+
+/// Агент для инструментов: из запроса или из фактического окна, БЕЗ подстановки
+/// первого профиля. Агент обязан существовать в конфиге — иначе инструменты
+/// не активируются.
+fn resolve_agent_for_tools(
+    window: &WebviewWindow,
+    explicit: Option<&str>,
+    cfg: &Value,
+) -> Option<String> {
+    let candidate = explicit
+        .and_then(sanitize_plain_id)
+        .or_else(|| agent_from_window_label(window.label()))?;
+    find_agent_exact(cfg, &candidate).map(|_| candidate)
+}
+
+/// ID агента из метки окна: «chat-{id}»/«ov-{id}», общие окна — профиль main.
+fn agent_from_window_label(label: &str) -> Option<String> {
+    if let Some(id) = label.strip_prefix("chat-") {
+        return sanitize_plain_id(id);
+    }
+    if let Some(id) = label.strip_prefix("ov-") {
+        return sanitize_plain_id(id);
+    }
+    if label == "chat" || label == "overlay" {
+        return Some("main".to_string());
+    }
+    None
+}
+
+/// Диалог принадлежит агенту, только если чат существует и его agentId совпадает.
+fn chat_belongs_to_agent(app: &AppHandle, chat_id: &str, agent_id: &str) -> bool {
+    let chat = read_chats(app)
+        .into_iter()
+        .find(|chat| chat.get("id").and_then(Value::as_str) == Some(chat_id));
+    match chat {
+        Some(chat) => chat
+            .get("agentId")
+            .and_then(Value::as_str)
+            .map(|owner| owner == agent_id)
+            .unwrap_or(false),
+        None => false,
+    }
+}
+
+fn run_key(kind: &str, id: &str) -> String {
+    format!("{kind}:{id}")
+}
+
+fn register_active_run(
+    state: &tauri::State<'_, AppState>,
+    agent_id: Option<&str>,
+    chat_id: Option<&str>,
+    flag: Arc<AtomicBool>,
+) {
+    if let Ok(mut map) = state.active_runs.lock() {
+        if let Some(id) = agent_id {
+            map.insert(run_key("inst", id), Arc::clone(&flag));
+        }
+        if let Some(id) = chat_id {
+            map.insert(run_key("chat", id), flag);
+        }
+    }
+}
+
+fn unregister_active_run(
+    state: &tauri::State<'_, AppState>,
+    agent_id: Option<&str>,
+    chat_id: Option<&str>,
+) {
+    if let Ok(mut map) = state.active_runs.lock() {
+        if let Some(id) = agent_id {
+            map.remove(&run_key("inst", id));
+        }
+        if let Some(id) = chat_id {
+            map.remove(&run_key("chat", id));
+        }
+    }
+}
+
+/// Отмена активного выполнения: выставляется флаг — конвейер прекращает шаги,
+/// HTTP и дочерние процессы останавливаются; следующий запрос не начинается.
+fn cancel_active_run(state: &AppState, agent_id: Option<&str>, chat_id: Option<&str>) {
+    if let Ok(map) = state.active_runs.lock() {
+        let mut keys: Vec<String> = Vec::new();
+        if let Some(id) = agent_id {
+            keys.push(run_key("inst", id));
+        }
+        if let Some(id) = chat_id {
+            keys.push(run_key("chat", id));
+        }
+        for key in keys {
+            if let Some(flag) = map.get(&key) {
+                flag.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Нативный хост инструментов: права, корни и белый список читаются из конфига,
+// согласие показывается нативным диалогом; разрешение не принимается из JS.
+// ---------------------------------------------------------------------------
+
+/// Время жизни одноразового согласия: грант живёт секунды — ровно между
+/// диалогом и потреблением конвейером.
+const CONSENT_GRANT_TTL_MS: u64 = 60_000;
+
+struct TauriHost {
+    app: AppHandle,
+    /// Окно, над которым поднимается диалог согласия (окно чата или хаб).
+    consent_window_label: String,
+    cancel: Arc<AtomicBool>,
+    /// Согласия текущего выполнения — только в памяти.
+    consent_store: ConsentStore,
+}
+
+impl TauriHost {
+    fn new(app: AppHandle, consent_window_label: String, cancel: Arc<AtomicBool>) -> TauriHost {
+        TauriHost {
+            app,
+            consent_window_label,
+            cancel,
+            consent_store: ConsentStore::new(),
+        }
+    }
+}
+
+impl ToolHost for TauriHost {
+    fn permission(&self, agent_id: &str, tool: &str) -> Permission {
+        let cfg = read_config(&self.app);
+        PermissionTable::from_config(cfg.get("agents").unwrap_or(&Value::Null))
+            .permission(agent_id, tool)
+    }
+
+    fn tool_root(&self, agent_id: &str) -> Option<PathBuf> {
+        let cfg = read_config(&self.app);
+        let agent = find_agent_exact(&cfg, agent_id)?;
+        agent
+            .get("tool_root")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+    }
+
+    fn allowlist(&self) -> Vec<AllowlistEntry> {
+        let cfg = read_config(&self.app);
+        serde_json::from_value::<Vec<AllowlistEntry>>(
+            cfg.get("command_allowlist")
+                .cloned()
+                .unwrap_or_else(|| json!([])),
+        )
+        .unwrap_or_default()
+    }
+
+    fn brave_key(&self) -> Option<String> {
+        let cfg = read_config(&self.app);
+        let setting = cfg["search"]["brave_key"].as_str().unwrap_or("").trim();
+        tools::web_tools::resolve_brave_key(Some(setting)).filter(|key| !key.is_empty())
+    }
+
+    fn request_consent(&self, request: &ConsentRequest) -> bool {
+        let Some(window) = self.app.get_webview_window(&self.consent_window_label) else {
+            return false;
+        };
+        let message = format!(
+            "Агент «{}» просит разрешить действие:\n{}\n\nЦель: {}\n\nДанные уйдут: {}",
+            request.agent_id, request.action, request.target, request.data_recipient
+        );
+        let approved = window
+            .dialog()
+            .message(message)
+            .title("Glebus — согласие на действие")
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                "Разрешить один раз".to_string(),
+                "Отмена".to_string(),
+            ))
+            .parent(&window)
+            .blocking_show();
+        if approved {
+            self.consent_store
+                .grant(request.fingerprint, CONSENT_GRANT_TTL_MS, now_ms());
+        }
+        approved
+    }
+
+    fn consent_store(&self) -> &ConsentStore {
+        &self.consent_store
+    }
+
+    fn load_chat(&self, chat_id: &str) -> Option<Value> {
+        read_chats(&self.app)
+            .into_iter()
+            .find(|chat| chat.get("id").and_then(Value::as_str) == Some(chat_id))
+    }
+
+    fn save_chat_plan(&self, chat_id: &str, plan: &Value) -> Result<(), String> {
+        let mut chats = read_chats(&self.app);
+        let chat = chats
+            .iter_mut()
+            .find(|chat| chat.get("id").and_then(Value::as_str) == Some(chat_id))
+            .ok_or_else(|| format!("Чат {chat_id} не найден"))?;
+        chat["plan"] = tools::task_plan::normalize_plan(plan);
+        write_chats(&self.app, &chats)
+    }
+
+    fn cancel_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.cancel)
+    }
+
+    fn protected_dirs(&self) -> ProtectedDirs {
+        ProtectedDirs {
+            data_dir: Some(app_data_dir(&self.app)),
+            install_dir: install_root(),
+        }
+    }
 }
 
 #[tauri::command]
 fn list_chats(app: AppHandle) -> Vec<Value> {
-    let mut chats: Vec<Value> = read_chats(&app).iter().filter_map(normalize_chat_value).collect();
+    let mut chats: Vec<Value> = read_chats(&app)
+        .iter()
+        .filter_map(normalize_chat_value)
+        .collect();
     chats.sort_by(|a, b| {
         let ua = a.get("updated_at").and_then(Value::as_u64).unwrap_or(0);
         let ub = b.get("updated_at").and_then(Value::as_u64).unwrap_or(0);
@@ -1318,7 +1833,10 @@ fn list_chats(app: AppHandle) -> Vec<Value> {
 #[tauri::command]
 fn get_chat(app: AppHandle, chat_id: String) -> Option<Value> {
     let chat_id = sanitize_plain_id(&chat_id)?;
-    read_chats(&app).iter().filter_map(normalize_chat_value).find(|c| c.get("id").and_then(Value::as_str) == Some(chat_id.as_str()))
+    read_chats(&app)
+        .iter()
+        .filter_map(normalize_chat_value)
+        .find(|c| c.get("id").and_then(Value::as_str) == Some(chat_id.as_str()))
 }
 
 #[tauri::command]
@@ -1326,7 +1844,11 @@ fn save_chat(app: AppHandle, chat: Value) -> Result<Value, String> {
     let normalized = normalize_chat_value(&chat).ok_or_else(|| "Некорректный чат".to_string())?;
     let id = normalized["id"].as_str().unwrap_or("").to_string();
     let agent_id = normalized["agentId"].as_str().unwrap_or("main").to_string();
-    let mut chats: Vec<Value> = read_chats(&app).iter().filter(|c| c.get("id").and_then(Value::as_str) != Some(id.as_str())).cloned().collect();
+    let mut chats: Vec<Value> = read_chats(&app)
+        .iter()
+        .filter(|c| c.get("id").and_then(Value::as_str) != Some(id.as_str()))
+        .cloned()
+        .collect();
     let mut saved = normalized.clone();
     saved["updated_at"] = json!(now_ms());
     chats.push(saved.clone());
@@ -1347,7 +1869,10 @@ fn create_chat(app: AppHandle, agent_id: String) -> Result<Value, String> {
     let id = loop {
         seed += 1;
         let candidate = format!("chat-{seed}");
-        if !read_chats(&app).iter().any(|c| c.get("id").and_then(Value::as_str) == Some(candidate.as_str())) {
+        if !read_chats(&app)
+            .iter()
+            .any(|c| c.get("id").and_then(Value::as_str) == Some(candidate.as_str()))
+        {
             break candidate;
         }
     };
@@ -1363,11 +1888,20 @@ fn create_chat(app: AppHandle, agent_id: String) -> Result<Value, String> {
 fn rename_chat(app: AppHandle, chat_id: String, title: String) -> Result<Value, String> {
     let chat_id = sanitize_plain_id(&chat_id).ok_or_else(|| "Некорректный id чата".to_string())?;
     let title = title.trim().chars().take(80).collect::<String>();
-    let title = if title.is_empty() { "Новый диалог".to_string() } else { title };
+    let title = if title.is_empty() {
+        "Новый диалог".to_string()
+    } else {
+        title
+    };
     let mut chats = read_chats(&app);
     let mut found: Option<Value> = None;
     for chat in &mut chats {
-        if chat.get("id").and_then(Value::as_str).map(|v| v == chat_id).unwrap_or(false) {
+        if chat
+            .get("id")
+            .and_then(Value::as_str)
+            .map(|v| v == chat_id)
+            .unwrap_or(false)
+        {
             chat["title"] = json!(title.clone());
             chat["titleManuallySet"] = json!(true);
             chat["updated_at"] = json!(now_ms());
@@ -1380,10 +1914,90 @@ fn rename_chat(app: AppHandle, chat_id: String, title: String) -> Result<Value, 
 }
 
 #[tauri::command]
-fn delete_chat(app: AppHandle, chat_id: String) -> Result<(), String> {
+fn delete_chat(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    chat_id: String,
+) -> Result<(), String> {
     let chat_id = sanitize_plain_id(&chat_id).ok_or_else(|| "Некорректный id чата".to_string())?;
-    let chats: Vec<Value> = read_chats(&app).into_iter().filter(|c| c.get("id").and_then(Value::as_str) != Some(chat_id.as_str())).collect();
+    // Удаление диалога аннулирует ожидание согласия и прерывает выполнение.
+    cancel_active_run(&state, None, Some(&chat_id));
+    let chats: Vec<Value> = read_chats(&app)
+        .into_iter()
+        .filter(|c| c.get("id").and_then(Value::as_str) != Some(chat_id.as_str()))
+        .collect();
     write_chats(&app, &chats)
+}
+
+// ---------------------------------------------------------------------------
+// Точечные команды прав и белого списка (контракт для PR 2 — имена не менять)
+// ---------------------------------------------------------------------------
+
+/// Право одного инструмента одного агента: валидация, точечная запись сразу.
+/// Общее сохранение конфига не может ни задать, ни откатить права.
+#[tauri::command]
+fn set_tool_permission(
+    app: AppHandle,
+    agent_id: String,
+    tool: String,
+    permission: String,
+) -> Result<(), String> {
+    let agent_id =
+        sanitize_plain_id(&agent_id).ok_or_else(|| "Некорректный id агента".to_string())?;
+    let value = Permission::parse(&permission)
+        .ok_or_else(|| format!("Недопустимое значение права: {permission}"))?;
+    if tools::registry::tool_spec(&tool).is_none() {
+        return Err(format!("Неизвестный инструмент: {tool}"));
+    }
+
+    let mut cfg = read_config(&app);
+    let agent = find_agent_exact_mut(&mut cfg, &agent_id)
+        .ok_or_else(|| format!("Агент не найден: {agent_id}"))?;
+    let mut perms = agent
+        .get("tool_permissions")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    perms[tool.as_str()] = json!(value.as_str());
+    agent["tool_permissions"] = normalize_tool_permissions(Some(&perms));
+    write_config(&app, &cfg)?;
+    // Хаб перечитывает матрицу после записи; ошибка уведомления не влияет на запись.
+    let _ = app.emit_to(
+        "hub",
+        "tool-permissions-changed",
+        json!({ "agentId": agent_id }),
+    );
+    Ok(())
+}
+
+/// Атомарная запись белого списка команд: сначала валидация всех записей,
+/// затем одна замена. Частично сохранённого состояния не бывает.
+#[tauri::command]
+fn set_command_allowlist(app: AppHandle, entries: Vec<AllowlistEntry>) -> Result<(), String> {
+    for entry in &entries {
+        tools::run_command::validate_entry(entry)?;
+    }
+    let mut cfg = read_config(&app);
+    cfg["command_allowlist"] = serde_json::to_value(&entries)
+        .map_err(|error| format!("Не удалось сериализовать белый список: {error}"))?;
+    normalize_command_allowlist(&mut cfg);
+    write_config(&app, &cfg)?;
+    let _ = app.emit_to("hub", "command-allowlist-changed", json!({}));
+    Ok(())
+}
+
+/// Копирование в буфер (вкладка «Поддержать проект»). Возвращает true только
+/// после успешной записи в системный буфер.
+#[tauri::command]
+fn copy_text_to_clipboard(text: String) -> Result<bool, String> {
+    if text.trim().is_empty() {
+        return Err("Пустая строка для копирования".to_string());
+    }
+    let mut board =
+        arboard::Clipboard::new().map_err(|error| format!("Буфер обмена недоступен: {error}"))?;
+    board
+        .set_text(text)
+        .map_err(|error| format!("Не удалось записать в буфер обмена: {error}"))?;
+    Ok(true)
 }
 
 #[tauri::command]
@@ -1451,10 +2065,7 @@ fn is_safe_clipboard_text(text: &str) -> bool {
         return false;
     }
     let has_whitespace = stripped.chars().any(char::is_whitespace);
-    if stripped.chars().count() > 20 && !has_whitespace {
-        return false;
-    }
-    true
+    !(stripped.chars().count() > 20 && !has_whitespace)
 }
 
 #[tauri::command]
@@ -1467,11 +2078,7 @@ fn set_clipboard_monitoring(state: tauri::State<'_, AppState>, enabled: bool) {
     }
 }
 
-fn start_clipboard_watcher(
-    app: AppHandle,
-    enabled: Arc<AtomicBool>,
-    last: Arc<Mutex<String>>,
-) {
+fn start_clipboard_watcher(app: AppHandle, enabled: Arc<AtomicBool>, last: Arc<Mutex<String>>) {
     std::thread::spawn(move || {
         let mut clipboard = arboard::Clipboard::new().ok();
         let mut was_enabled = false;
@@ -1550,14 +2157,22 @@ struct OverlayMetrics {
 }
 
 fn monitor_bounds(window: &WebviewWindow) -> Option<(i32, i32, u32, u32)> {
-    let monitor = window.current_monitor().ok().flatten().or_else(|| window.primary_monitor().ok().flatten())?;
+    let monitor = window
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| window.primary_monitor().ok().flatten())?;
     let position = monitor.position();
     let size = monitor.size();
     Some((position.x, position.y, size.width, size.height))
 }
 
 fn monitor_work_area(window: &WebviewWindow) -> Option<(i32, i32, u32, u32)> {
-    let monitor = window.current_monitor().ok().flatten().or_else(|| window.primary_monitor().ok().flatten())?;
+    let monitor = window
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| window.primary_monitor().ok().flatten())?;
     let position = monitor.work_area().position;
     let size = monitor.work_area().size;
     Some((position.x, position.y, size.width, size.height))
@@ -1565,26 +2180,40 @@ fn monitor_work_area(window: &WebviewWindow) -> Option<(i32, i32, u32, u32)> {
 
 fn overlay_dimensions_for(agent: &Value) -> (u32, u32, u32, u32) {
     // Поля окна заметно урезаны (было 0.40/0.40/0.34): окно оверлея — это WebView2-прямоугольник,
-    // и каждое лишнее поле было мёртвой зоной. Точную кликабельность теперь даёт оконный регион
-    // по силуэту (см. set_window_region), а полям остаётся только запас на тень, лампочку сверху
+    // и каждое лишнее поле было мёртвой зоной. Точную кликабельность теперь даёт единая
+    // маска (см. prepare_mask_update), а полям остаётся только запас на тень, лампочку сверху
     // (52px + запас) и качание спрайта при перетаскивании.
-    let size = agent.get("size").and_then(Value::as_i64).unwrap_or(160).clamp(80, 350) as u32;
+    let size = agent
+        .get("size")
+        .and_then(Value::as_i64)
+        .unwrap_or(160)
+        .clamp(80, 350) as u32;
     let side = ((size as f64) * 0.25).round() as u32;
     let top = ((size as f64) * 0.36).round() as u32;
     let bottom = ((size as f64) * 0.18).round() as u32;
     (size, side.max(32), top.max(64), bottom.max(24))
 }
 
-fn overlay_label(instance_id: &str) -> String { format!("ov-{instance_id}") }
-fn chat_label(instance_id: &str) -> String { format!("chat-{instance_id}") }
+fn overlay_label(instance_id: &str) -> String {
+    format!("ov-{instance_id}")
+}
+fn chat_label(instance_id: &str) -> String {
+    format!("chat-{instance_id}")
+}
 
 fn instance_sprite_top(app: &AppHandle, instance_id: &str) -> Option<f64> {
-    app.state::<AppState>().instances.lock().ok().and_then(|m| m.get(instance_id).and_then(|s| s.sprite_top))
+    app.state::<AppState>()
+        .instances
+        .lock()
+        .ok()
+        .and_then(|m| m.get(instance_id).and_then(|s| s.sprite_top))
 }
 
 fn apply_geometry_for(app: &AppHandle, instance_id: &str) -> Result<OverlayMetrics, String> {
     let label = overlay_label(instance_id);
-    let overlay = app.get_webview_window(&label).ok_or_else(|| "Окно персонажа не найдено".to_string())?;
+    let overlay = app
+        .get_webview_window(&label)
+        .ok_or_else(|| "Окно персонажа не найдено".to_string())?;
     let cfg = read_config(app);
     let character = agent_character_value(&cfg, instance_id);
     let (size, side, top, bottom) = overlay_dimensions_for(&character);
@@ -1601,7 +2230,9 @@ fn apply_geometry_for(app: &AppHandle, instance_id: &str) -> Result<OverlayMetri
         .map(|s| s.width == physical_width && s.height == physical_height)
         .unwrap_or(false);
     if !same_size {
-        overlay.set_size(PhysicalSize::new(physical_width, physical_height)).map_err(|error| format!("Не удалось изменить размер окна: {error}"))?;
+        overlay
+            .set_size(PhysicalSize::new(physical_width, physical_height))
+            .map_err(|error| format!("Не удалось изменить размер окна: {error}"))?;
     }
     let saved_x = character.get("pos_x").and_then(Value::as_i64);
     let saved_y = character.get("pos_y").and_then(Value::as_i64);
@@ -1628,56 +2259,107 @@ fn apply_geometry_for(app: &AppHandle, instance_id: &str) -> Result<OverlayMetri
         .map(|p| p.x == x && p.y == y)
         .unwrap_or(false);
     if !same_pos {
-        overlay.set_position(PhysicalPosition::new(x, y)).map_err(|error| format!("Не удалось переместить окно: {error}"))?;
+        overlay
+            .set_position(PhysicalPosition::new(x, y))
+            .map_err(|error| format!("Не удалось переместить окно: {error}"))?;
     }
     // Кэшируем HWND и позицию для hit-test сабкласса (WM_NCHITTEST читает статичный реестр).
+    let mask_update;
     {
-        let mut sync_data: Option<(isize, i32, i32, Option<(i32, i32, i32, i32)>, bool)> = None;
+        #[allow(clippy::type_complexity)]
+        let mut sync_data: Option<(isize, i32, i32, Option<MaskRects>, bool)> = None;
         if let Ok(mut map) = app.state::<AppState>().instances.lock() {
             let st = map.entry(instance_id.to_string()).or_default();
             #[cfg(windows)]
             if st.hwnd.is_none() {
                 if let Ok(h) = overlay.hwnd() {
-                    st.hwnd = Some(h.0 as isize);
+                    set_instance_hwnd(st, h.0 as isize);
                 }
             }
             st.win_x = x;
             st.win_y = y;
-            sync_data = st.hwnd.map(|h| (h, st.win_x, st.win_y, st.hitbox, st.held));
+            st.mask_metrics = Some(MaskMetrics {
+                size: size as f64,
+                side: side as f64,
+                top: top as f64,
+                scale,
+                win_w: width as f64,
+                win_h: height as f64,
+            });
+            st.metrics_version = st.metrics_version.wrapping_add(1);
+            mask_update = prepare_mask_update(st, &overlay_label(instance_id));
+            sync_data = st
+                .hwnd
+                .map(|h| (h, st.win_x, st.win_y, st.mask.clone(), st.held));
+        } else {
+            mask_update = None;
         }
-        if let Some((hwnd, wx, wy, hb, held_flag)) = sync_data {
+        if let Some((hwnd, wx, wy, mask, held_flag)) = sync_data {
             install_hit_test_subclass(hwnd);
-            sync_hitbox_registry(hwnd, wx, wy, hb, held_flag);
+            sync_hitbox_registry(hwnd, wx, wy, mask, held_flag);
         }
     }
+    apply_mask_update(app, mask_update);
     let _ = position_chat_for(app, instance_id);
-    let (work_x, work_y, work_width, work_height) = monitor_work_area(&overlay).unwrap_or((x, y, physical_width, physical_height));
-    let (monitor_x, monitor_y, monitor_width, monitor_height) = monitor_bounds(&overlay).unwrap_or((work_x, work_y, work_width, work_height));
+    let (work_x, work_y, work_width, work_height) =
+        monitor_work_area(&overlay).unwrap_or((x, y, physical_width, physical_height));
+    let (monitor_x, monitor_y, monitor_width, monitor_height) =
+        monitor_bounds(&overlay).unwrap_or((work_x, work_y, work_width, work_height));
     Ok(OverlayMetrics {
-        size, side, top, bottom, width, height, scale, x, y,
-        work_x, work_y, work_width, work_height,
-        monitor_x, monitor_y, monitor_width, monitor_height,
+        size,
+        side,
+        top,
+        bottom,
+        width,
+        height,
+        scale,
+        x,
+        y,
+        work_x,
+        work_y,
+        work_width,
+        work_height,
+        monitor_x,
+        monitor_y,
+        monitor_width,
+        monitor_height,
     })
 }
 
 fn position_chat_for(app: &AppHandle, instance_id: &str) -> Result<(), String> {
-    let chat = match app.get_webview_window(&chat_label(instance_id)) { Some(w) => w, None => return Ok(()) };
+    let chat = match app.get_webview_window(&chat_label(instance_id)) {
+        Some(w) => w,
+        None => return Ok(()),
+    };
     // Скрытый чат не двигаем: on_window_event(Moved) стреляет на каждый кадр драга/полёта,
     // а внутри был read_config с диска. Позиция обновится в show_chat_for прямо перед показом.
     if !chat.is_visible().unwrap_or(false) {
         return Ok(());
     }
-    let overlay = match app.get_webview_window(&overlay_label(instance_id)) { Some(w) => w, None => return Ok(()) };
-    let overlay_position = overlay.outer_position().map_err(|error| format!("Позиция оверлея недоступна: {error}"))?;
-    let chat_size = chat.outer_size().map_err(|error| format!("Размер чата недоступен: {error}"))?;
+    let overlay = match app.get_webview_window(&overlay_label(instance_id)) {
+        Some(w) => w,
+        None => return Ok(()),
+    };
+    let overlay_position = overlay
+        .outer_position()
+        .map_err(|error| format!("Позиция оверлея недоступна: {error}"))?;
+    let chat_size = chat
+        .outer_size()
+        .map_err(|error| format!("Размер чата недоступен: {error}"))?;
     let cfg = read_config(app);
     let character = agent_character_value(&cfg, instance_id);
     let (size, side, top, bottom) = overlay_dimensions_for(&character);
     let scale = overlay.scale_factor().unwrap_or(1.0);
     let appearance = cfg.get("appearance").cloned().unwrap_or_else(|| json!({}));
-    let chat_pos = appearance.get("chat_pos").and_then(Value::as_str).unwrap_or("top").to_string();
+    let chat_pos = appearance
+        .get("chat_pos")
+        .and_then(Value::as_str)
+        .unwrap_or("top")
+        .to_string();
     let sprite_top = instance_sprite_top(app, instance_id);
-    let visual_top = sprite_top.unwrap_or(((top as f64) + (size as f64) * 0.12) * scale).round() as i32;
+    let visual_top = sprite_top
+        .unwrap_or(((top as f64) + (size as f64) * 0.12) * scale)
+        .round() as i32;
     let head_x = overlay_position.x + ((side as f64 + size as f64 / 2.0) * scale).round() as i32;
     let head_y = overlay_position.y + visual_top;
     let gap = (12.0 * scale).round() as i32;
@@ -1689,7 +2371,10 @@ fn position_chat_for(app: &AppHandle, instance_id: &str) -> Result<(), String> {
             (head_x - cw / 2, oy + gap)
         }
         "left" => (overlay_position.x - cw - gap, head_y - ch / 2),
-        "right" => (overlay_position.x + ((size + side * 2) as f64 * scale).round() as i32 + gap, head_y - ch / 2),
+        "right" => (
+            overlay_position.x + ((size + side * 2) as f64 * scale).round() as i32 + gap,
+            head_y - ch / 2,
+        ),
         _ => (head_x - cw / 2, head_y - ch - gap),
     };
     if let Some((mx, my, mw, mh)) = monitor_work_area(&overlay) {
@@ -1700,11 +2385,15 @@ fn position_chat_for(app: &AppHandle, instance_id: &str) -> Result<(), String> {
         x = x.clamp(min_x, max_x);
         y = y.clamp(min_y, max_y);
     }
-    chat.set_position(PhysicalPosition::new(x, y)).map_err(|error| format!("Не удалось позиционировать чат: {error}"))
+    chat.set_position(PhysicalPosition::new(x, y))
+        .map_err(|error| format!("Не удалось позиционировать чат: {error}"))
 }
 
 #[tauri::command]
-fn apply_overlay_geometry(app: AppHandle, instance_id: Option<String>) -> Result<OverlayMetrics, String> {
+fn apply_overlay_geometry(
+    app: AppHandle,
+    instance_id: Option<String>,
+) -> Result<OverlayMetrics, String> {
     apply_geometry_for(&app, &resolve_agent_id(instance_id))
 }
 
@@ -1723,30 +2412,147 @@ fn set_sprite_metrics(
     Ok(())
 }
 
-/// Хитбокс текущего спрайта в физических px от левого верха окна оверлея.
-/// Сабкласс WM_NCHITTEST и фоновый WS_EX_TRANSPARENT-watcher по этому прямоугольнику
-/// решают, пропускать ли клики сквозь окно дальше или оставить окно активным.
-/// Точную геометрию дополнительно задаёт оконный регион (set_window_region).
+// Запас под тень спрайта (CSS drop-shadow(0 8px 10px)): выступ ~10px по бокам, ~18px
+// вниз, ~2px вверх. РАСШИРЯЕТ ТОЛЬКО ОТРИСОВКУ (оконный регион), но не маску попадания.
+const SHADOW_PAD_X: f64 = 12.0;
+const SHADOW_PAD_TOP: f64 = 6.0;
+const SHADOW_PAD_BOTTOM: f64 = 20.0;
+/// Запас под box-shadow лампочки — тоже только в регионе отрисовки.
+const BULB_PAD: f64 = 6.0;
+
+/// Результат пересборки маски: что применить после снятия блокировки instances.
+struct MaskUpdate {
+    hwnd: isize,
+    label: String,
+    /// Регион окна (отрисовка) — если изменился с прошлой сборки; None — не трогать.
+    region: Option<Vec<(i32, i32, i32, i32)>>,
+    /// Логические прямоугольники маски попадания для оверлея (событие sprite-mask):
+    /// JS проверяет по ним pointerdown/контекстное меню той же геометрией.
+    logical: Vec<[f64; 4]>,
+}
+
+/// Пересобирает единую маску, если изменилась хоть одна компонента ключа кэша
+/// (угол, масштаб, силуэт, метрики, лампочка). Вызывается под уже захваченным
+/// локом instances: только вычисления и счётчики — Win32-вызовы и emit делает
+/// apply_mask_update после снятия лока.
+fn prepare_mask_update(st: &mut InstanceState, label: &str) -> Option<MaskUpdate> {
+    let m = st.mask_metrics?;
+    let key = overlay_mask::MaskKey {
+        angle: overlay_mask::angle_bucket(st.angle, overlay_mask::ANGLE_BUCKET_DEG),
+        scale: overlay_mask::scale_bucket(m.scale),
+        silhouette_version: st.silhouette_version,
+        metrics_version: st.metrics_version,
+        bulb: st.bulb_visible,
+    };
+    if st.mask_key == Some(key) {
+        return None;
+    }
+    st.mask_key = Some(key);
+    let win = (m.win_w, m.win_h);
+    let (hit_logical, region_logical) = match st.silhouette.as_deref() {
+        Some(sil) => {
+            let rects = overlay_mask::mask_rects(
+                sil,
+                m.pivot(),
+                overlay_mask::effective_angle(st.angle),
+                win,
+                overlay_mask::MASK_GRID,
+                overlay_mask::MASK_MARGIN,
+                overlay_mask::MASK_RECT_BUDGET,
+            );
+            // Одна геометрия, две проекции: hit — ровно маска, регион — маска
+            // с запасом под тень (запас рисует тень, но не ловит клики).
+            let mut hit = rects.clone();
+            let mut region: Vec<[f64; 4]> = rects
+                .iter()
+                .map(|r| {
+                    overlay_mask::clamp_rect(
+                        overlay_mask::pad_rect(
+                            *r,
+                            SHADOW_PAD_X,
+                            SHADOW_PAD_TOP,
+                            SHADOW_PAD_X,
+                            SHADOW_PAD_BOTTOM,
+                        ),
+                        win,
+                    )
+                })
+                .collect();
+            if st.bulb_visible {
+                let b = m.bulb_rect();
+                hit.push(overlay_mask::clamp_rect(b, win));
+                region.push(overlay_mask::clamp_rect(
+                    overlay_mask::pad_rect(b, BULB_PAD, BULB_PAD, BULB_PAD, BULB_PAD),
+                    win,
+                ));
+            }
+            (hit, region)
+        }
+        None => (Vec::new(), Vec::new()),
+    };
+    let mask = Arc::new(overlay_mask::rects_to_physical(&hit_logical, m.scale, win));
+    st.mask = Some(mask.clone());
+    let region = overlay_mask::rects_to_physical(&region_logical, m.scale, win);
+    let region_changed = st.region_rects != region;
+    if region_changed {
+        st.region_rects = region.clone();
+    }
+    Some(MaskUpdate {
+        hwnd: st.hwnd?,
+        label: label.to_string(),
+        region: if region_changed { Some(region) } else { None },
+        logical: hit_logical,
+    })
+}
+
+/// Применяет пересобранную маску: регион окна (отрисовка) и событие оверлею
+/// (маска попадания для JS). Реестр hit-test обновляет sync_hitbox_registry.
+fn apply_mask_update(app: &AppHandle, update: Option<MaskUpdate>) {
+    let Some(u) = update else { return };
+    if let Some(region) = u.region {
+        apply_window_region(u.hwnd, &region);
+    }
+    let _ = app.emit_to(
+        u.label.as_str(),
+        "sprite-mask",
+        json!({ "rects": u.logical }),
+    );
+}
+
+/// Новый HWND рисуется без региона и маски: сбрасываем кэш, чтобы обе вещи
+/// применились к окну заново после пересоздания WebView.
+fn set_instance_hwnd(st: &mut InstanceState, hwnd: isize) {
+    if st.hwnd != Some(hwnd) {
+        st.hwnd = Some(hwnd);
+        st.mask_key = None;
+        st.region_rects.clear();
+    }
+}
+
 #[tauri::command]
+// Поверхность параметров задана invoke-API оверлея; не дробить.
+#[allow(clippy::too_many_arguments)]
 fn set_hitbox_metrics(
+    app: AppHandle,
     state: tauri::State<'_, AppState>,
-    left: i32,
-    top: i32,
-    right: i32,
-    bottom: i32,
     instance_id: Option<String>,
     win_x: Option<i32>,
     win_y: Option<i32>,
     held: Option<bool>,
+    angle: Option<f64>,
+    bulb_visible: Option<bool>,
 ) -> Result<(), String> {
     let instance_id = resolve_agent_id(instance_id);
-    if right <= left || bottom <= top {
-        return Ok(());
+    if let Some(a) = angle {
+        if !a.is_finite() {
+            return Ok(());
+        }
     }
-    let sync_data: Option<(isize, i32, i32, Option<(i32, i32, i32, i32)>, bool)> = {
-        let Ok(mut map) = state.instances.lock() else { return Ok(()) };
-        let st = map.entry(instance_id).or_default();
-        st.hitbox = Some((left, top, right, bottom));
+    let (sync_data, update) = {
+        let Ok(mut map) = state.instances.lock() else {
+            return Ok(());
+        };
+        let st = map.entry(instance_id.clone()).or_default();
         if let Some(v) = win_x {
             st.win_x = v;
         }
@@ -1756,10 +2562,83 @@ fn set_hitbox_metrics(
         if let Some(v) = held {
             st.held = v;
         }
-        st.hwnd.map(|h| (h, st.win_x, st.win_y, st.hitbox, st.held))
+        if let Some(v) = bulb_visible {
+            st.bulb_visible = v;
+        }
+        if let Some(v) = angle {
+            st.angle = v;
+        }
+        let update = prepare_mask_update(st, &overlay_label(&instance_id));
+        let sync = st
+            .hwnd
+            .map(|h| (h, st.win_x, st.win_y, st.mask.clone(), st.held));
+        (sync, update)
     };
-    if let Some((hwnd, wx, wy, hb, held_flag)) = sync_data {
-        sync_hitbox_registry(hwnd, wx, wy, hb, held_flag);
+    apply_mask_update(&app, update);
+    if let Some((hwnd, wx, wy, mask, held_flag)) = sync_data {
+        sync_hitbox_registry(hwnd, wx, wy, mask, held_flag);
+    }
+    Ok(())
+}
+
+/// Замер альфы текущей эмоции от оверлея: прогоны непрозрачных пикселей (растровые
+/// эмоции) либо прямоугольник (пользовательская обрезка из хаба / SVG-фолбэк),
+/// плюс прямоугольник показа картинки в окне. Из силуэта и угла/масштаба Rust
+/// пересобирает единую маску — регион и hit-test строятся из одной геометрии.
+#[tauri::command]
+// Поверхность параметров задана invoke-API оверлея; не дробить.
+#[allow(clippy::too_many_arguments)]
+fn set_sprite_silhouette(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    instance_id: Option<String>,
+    display: [f64; 4],
+    sample_w: u32,
+    sample_h: u32,
+    runs: Vec<Vec<f64>>,
+    rect: Option<[f64; 4]>,
+) -> Result<(), String> {
+    let instance_id = resolve_agent_id(instance_id);
+    if !(display[2] > 0.0 && display[3] > 0.0) {
+        return Ok(());
+    }
+    if let Some(r) = rect {
+        if !(r[2] > r[0] && r[3] > r[1]) {
+            return Ok(());
+        }
+    }
+    let parsed: Vec<Vec<(f64, f64)>> = runs
+        .into_iter()
+        .map(|row| {
+            row.chunks(2)
+                .filter(|pair| pair.len() == 2)
+                .map(|pair| (pair[0], pair[1]))
+                .filter(|(a, b)| b > a)
+                .collect()
+        })
+        .collect();
+    let (sync_data, update) = {
+        let Ok(mut map) = state.instances.lock() else {
+            return Ok(());
+        };
+        let st = map.entry(instance_id.clone()).or_default();
+        st.silhouette = Some(Arc::new(overlay_mask::Silhouette {
+            display,
+            sample_w,
+            sample_h,
+            runs: parsed,
+            rect,
+        }));
+        st.silhouette_version = st.silhouette_version.wrapping_add(1);
+        let update = prepare_mask_update(st, &overlay_label(&instance_id));
+        let sync = st
+            .hwnd
+            .map(|h| (h, st.win_x, st.win_y, st.mask.clone(), st.held));
+        (sync, update)
+    };
+    apply_mask_update(&app, update);
+    if let Some((hwnd, wx, wy, mask, held_flag)) = sync_data {
+        sync_hitbox_registry(hwnd, wx, wy, mask, held_flag);
     }
     Ok(())
 }
@@ -1786,10 +2665,31 @@ fn set_hitbox_metrics(
 // потоке окна и читает только статичный реестр хитбоксов (обновляется командами).
 // ---------------------------------------------------------------------------
 
+// Прямоугольники единой маски (физические px окна) — общие для реестра hit-test
+// и обеих его реализаций.
+type MaskRects = Arc<Vec<(i32, i32, i32, i32)>>;
+
+// Реестр и его запись используются только Windows-реализациями ниже.
+#[cfg_attr(not(windows), allow(dead_code))]
+/// Запись реестра hit-test: (win_x, win_y, маска, held) — позиция-фолбэк и маска окна.
+type HitboxEntry = (i32, i32, Option<MaskRects>, bool);
+
+#[cfg_attr(not(windows), allow(dead_code))]
+/// Реестр hit-test: HWND родителя оверлея -> запись.
+type HitboxRegistry = std::collections::HashMap<isize, HitboxEntry>;
+
 #[cfg(windows)]
-fn hitbox_registry() -> &'static std::sync::Mutex<std::collections::HashMap<isize, (i32, i32, Option<(i32, i32, i32, i32)>, bool)>> {
-    static REGISTRY: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<isize, (i32, i32, Option<(i32, i32, i32, i32)>, bool)>>> = std::sync::OnceLock::new();
+fn hitbox_registry() -> &'static std::sync::Mutex<HitboxRegistry> {
+    static REGISTRY: std::sync::OnceLock<std::sync::Mutex<HitboxRegistry>> =
+        std::sync::OnceLock::new();
     REGISTRY.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+#[cfg(windows)]
+fn point_in_rects(x: i32, y: i32, rects: &[(i32, i32, i32, i32)]) -> bool {
+    rects
+        .iter()
+        .any(|(l, t, r, b)| x >= *l && x < *r && y >= *t && y < *b)
 }
 
 #[cfg(windows)]
@@ -1821,20 +2721,31 @@ fn enum_child_hwnds(parent: isize) -> Vec<isize> {
 }
 
 #[cfg(not(windows))]
-fn enum_child_hwnds(_parent: isize) -> Vec<isize> { Vec::new() }
+// Заглушка для сборок вне Windows: Windows-версия объявлена ниже.
+#[allow(dead_code)]
+fn enum_child_hwnds(_parent: isize) -> Vec<isize> {
+    Vec::new()
+}
 
 #[cfg(windows)]
-fn sync_hitbox_registry(hwnd: isize, win_x: i32, win_y: i32, hitbox: Option<(i32, i32, i32, i32)>, held: bool) {
+fn sync_hitbox_registry(hwnd: isize, win_x: i32, win_y: i32, mask: Option<MaskRects>, held: bool) {
     if hwnd == 0 {
         return;
     }
     if let Ok(mut map) = hitbox_registry().lock() {
-        map.insert(hwnd, (win_x, win_y, hitbox, held));
+        map.insert(hwnd, (win_x, win_y, mask, held));
     }
 }
 
 #[cfg(not(windows))]
-fn sync_hitbox_registry(_hwnd: isize, _win_x: i32, _win_y: i32, _hitbox: Option<(i32, i32, i32, i32)>, _held: bool) {}
+fn sync_hitbox_registry(
+    _hwnd: isize,
+    _win_x: i32,
+    _win_y: i32,
+    _mask: Option<MaskRects>,
+    _held: bool,
+) {
+}
 
 // Comctl32 хранит цепочку процедур, в том числе при пересоздании окон WebView2.
 // Все дети читают метрики родителя; повторная установка с тем же ID идемпотентна.
@@ -1842,8 +2753,12 @@ fn sync_hitbox_registry(_hwnd: isize, _win_x: i32, _win_y: i32, _hitbox: Option<
 fn install_hit_test_subclass(parent: isize) {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::System::Threading::GetCurrentThreadId;
-    use windows::Win32::UI::{Shell::SetWindowSubclass, WindowsAndMessaging::GetWindowThreadProcessId};
-    if parent == 0 { return; }
+    use windows::Win32::UI::{
+        Shell::SetWindowSubclass, WindowsAndMessaging::GetWindowThreadProcessId,
+    };
+    if parent == 0 {
+        return;
+    }
     for target in std::iter::once(parent).chain(enum_child_hwnds(parent)) {
         let hwnd = HWND(target as *mut std::ffi::c_void);
         unsafe {
@@ -1860,7 +2775,9 @@ fn install_hit_test_subclass(_parent: isize) {}
 
 #[cfg(windows)]
 fn cleanup_hit_test_subclass(hwnd: isize) {
-    if let Ok(mut map) = hitbox_registry().lock() { map.remove(&hwnd); }
+    if let Ok(mut map) = hitbox_registry().lock() {
+        map.remove(&hwnd);
+    }
 }
 
 #[cfg(not(windows))]
@@ -1885,13 +2802,13 @@ unsafe extern "system" fn hit_test_wndproc(
         let entry = hitbox_registry()
             .lock()
             .ok()
-            .and_then(|map| map.get(&key).copied());
-        if let Some((win_x, win_y, Some((hl, ht, hr, hb)), held)) = entry {
+            .and_then(|map| map.get(&key).cloned());
+        if let Some((win_x, win_y, mask, held)) = entry {
             if !held {
                 // WM_NCHITTEST: lParam — экранные координаты, упакованные в 16-битные знаковые поля.
                 let sx = ((lparam.0 & 0xFFFF) as u16) as i16 as i32;
                 let sy = (((lparam.0 >> 16) & 0xFFFF) as u16) as i16 as i32;
-                // Координаты хитбокса отсчитываются от родителя, а не от WebView2.
+                // Координаты маски отсчитываются от родителя, а не от WebView2.
                 let origin = windows::Win32::Foundation::HWND(parent as *mut std::ffi::c_void);
                 let (ox, oy) = {
                     use windows::Win32::Foundation::RECT;
@@ -1903,7 +2820,7 @@ unsafe extern "system" fn hit_test_wndproc(
                         (win_x, win_y)
                     }
                 };
-                let inside = sx >= ox + hl && sx < ox + hr && sy >= oy + ht && sy < oy + hb;
+                let inside = mask.is_some_and(|rects| point_in_rects(sx - ox, sy - oy, &rects));
                 if !inside {
                     // HTTRANSPARENT: клик проходит сквозь окно, окно при этом остаётся видимым.
                     return LRESULT(-1);
@@ -1930,16 +2847,18 @@ unsafe extern "system" fn hit_test_wndproc(
 fn start_hit_test_watcher(app: AppHandle) {
     std::thread::spawn(move || {
         use std::ffi::c_void;
-        use windows::Win32::Foundation::{HWND, POINT};
         use windows::Win32::Foundation::RECT;
-        use windows::Win32::Graphics::Gdi::{RedrawWindow, RDW_INVALIDATE, RDW_ALLCHILDREN};
+        use windows::Win32::Foundation::{HWND, POINT};
+        use windows::Win32::Graphics::Gdi::{RedrawWindow, RDW_ALLCHILDREN, RDW_INVALIDATE};
         use windows::Win32::UI::WindowsAndMessaging::{
-            GetCursorPos, GetWindowLongPtrW, GetWindowRect, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE,
-            SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, HWND_TOP, WS_EX_TRANSPARENT,
+            GetCursorPos, GetWindowLongPtrW, GetWindowRect, SetWindowLongPtrW, SetWindowPos,
+            GWL_EXSTYLE, HWND_TOP, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+            WS_EX_TRANSPARENT,
         };
 
         // Ключ — HWND родителя (isize), без клонирования String-ключей инстансов на каждый тик.
-        let mut last_interactive: std::collections::HashMap<isize, bool> = std::collections::HashMap::new();
+        let mut last_interactive: std::collections::HashMap<isize, bool> =
+            std::collections::HashMap::new();
 
         loop {
             std::thread::sleep(Duration::from_millis(33));
@@ -1949,18 +2868,24 @@ fn start_hit_test_watcher(app: AppHandle) {
                 continue;
             }
 
-            // Снимок без String-клонов: (hwnd, хитбокс, закэшированная позиция-фолбэк, held).
-            let snapshot: Vec<(isize, Option<(i32, i32, i32, i32)>, i32, i32, bool)> = {
+            // Снимок без String-клонов: (hwnd, запись реестра — позиция-фолбэк, маска, held).
+            let snapshot: Vec<(isize, HitboxEntry)> = {
                 let state = app.state::<AppState>();
-                let Ok(map) = state.instances.lock() else { continue };
+                let Ok(map) = state.instances.lock() else {
+                    continue;
+                };
                 map.values()
-                    .filter_map(|st| st.hwnd.filter(|h| *h != 0).map(|h| (h, st.hitbox, st.win_x, st.win_y, st.held)))
+                    .filter_map(|st| {
+                        st.hwnd
+                            .filter(|h| *h != 0)
+                            .map(|h| (h, (st.win_x, st.win_y, st.mask.clone(), st.held)))
+                    })
                     .collect()
             };
 
-            last_interactive.retain(|hwnd, _| snapshot.iter().any(|(h, _, _, _, _)| h == hwnd));
+            last_interactive.retain(|hwnd, _| snapshot.iter().any(|(h, _)| h == hwnd));
 
-            for (parent_isize, hitbox, cached_x, cached_y, held) in snapshot {
+            for (parent_isize, (cached_x, cached_y, mask, held)) in snapshot {
                 // Живая позиция окна прямым Win32 (не Tauri API — deadlock'а старта это не возвращает):
                 // закэшированная от JS позиция отставала в драге на десятки мс и давала неверную зону.
                 let (win_x, win_y) = {
@@ -1974,10 +2899,8 @@ fn start_hit_test_watcher(app: AppHandle) {
                 };
                 // Хитбокса ещё нет (метрики не приехали) — окно полностью прозрачно для мыши:
                 // раньше тут был `continue`, и окно до первого замера блокировало весь прямоугольник.
-                let inside = match hitbox {
-                    Some((hl, ht, hr, hb)) => {
-                        cursor.x >= win_x + hl && cursor.x < win_x + hr && cursor.y >= win_y + ht && cursor.y < win_y + hb
-                    }
+                let inside = match &mask {
+                    Some(rects) => point_in_rects(cursor.x - win_x, cursor.y - win_y, rects),
                     None => false,
                 };
                 let interactive = held || inside;
@@ -1995,7 +2918,11 @@ fn start_hit_test_watcher(app: AppHandle) {
                     unsafe {
                         let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
                         let bit = WS_EX_TRANSPARENT.0 as isize;
-                        let new_style = if interactive { style & !bit } else { style | bit };
+                        let new_style = if interactive {
+                            style & !bit
+                        } else {
+                            style | bit
+                        };
                         if new_style != style {
                             let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, new_style);
                             // Как в 1.2.9: возвращаем окно наверх без активации и смены размера.
@@ -2015,7 +2942,8 @@ fn start_hit_test_watcher(app: AppHandle) {
                 // Только на переходе, а не при каждом опросе курсора.
                 unsafe {
                     let parent = HWND(parent_isize as *mut c_void);
-                    let _ = RedrawWindow(Some(parent), None, None, RDW_INVALIDATE | RDW_ALLCHILDREN);
+                    let _ =
+                        RedrawWindow(Some(parent), None, None, RDW_INVALIDATE | RDW_ALLCHILDREN);
                 }
                 last_interactive.insert(parent_isize, interactive);
             }
@@ -2031,16 +2959,17 @@ fn start_hit_test_watcher(app: AppHandle) {
 // ---------------------------------------------------------------------------
 // Оконный регион по силуэту спрайта (слой A хит-теста).
 // SetWindowRgn — единственный механизм, который ОС применяет безусловно: всё вне
-// региона не рисуется И не принимает клики, регион едет вместе с окном. Прямоугольники
-// присылает оверлей (силуэт по альфе с паддингом под тень + прямоугольник лампочки,
-// либо расширенный bbox в драге/полёте). Пустой список = снять регион (всё окно).
+// региона не рисуется И не принимает клики, регион едет вместе с окном.
+// Прямоугольники считает Rust из единой маски (prepare_mask_update): повёрнутый
+// силуэт с запасом под тень + прямоугольник лампочки с запасом под box-shadow.
+// Пустой список = снять регион (всё окно).
 // ---------------------------------------------------------------------------
 
 #[cfg(windows)]
 fn apply_window_region(hwnd_isize: isize, rects: &[(i32, i32, i32, i32)]) {
     use std::ffi::c_void;
     use windows::Win32::Foundation::HWND;
-    use windows::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, SetWindowRgn, RGN_OR, HRGN};
+    use windows::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, SetWindowRgn, HRGN, RGN_OR};
 
     if hwnd_isize == 0 {
         return;
@@ -2082,42 +3011,8 @@ fn apply_window_region(hwnd_isize: isize, rects: &[(i32, i32, i32, i32)]) {
 #[cfg(not(windows))]
 fn apply_window_region(_hwnd: isize, _rects: &[(i32, i32, i32, i32)]) {}
 
-#[tauri::command]
-fn set_window_region(
-    app: AppHandle,
-    state: tauri::State<'_, AppState>,
-    instance_id: Option<String>,
-    rects: Vec<(i32, i32, i32, i32)>,
-) -> Result<(), String> {
-    let instance_id = resolve_agent_id(instance_id);
-    let cleaned: Vec<(i32, i32, i32, i32)> = rects
-        .into_iter()
-        .filter(|(l, t, r, b)| r > l && b > t)
-        .collect();
-    let hwnd_opt: Option<isize> = {
-        let Ok(mut map) = state.instances.lock() else { return Ok(()) };
-        let st = map.entry(instance_id.clone()).or_default();
-        // Дедупликация:(region не пересоздаём, если прямоугольники те же)
-        if st.region_rects == cleaned {
-            return Ok(());
-        }
-        st.region_rects = cleaned.clone();
-        if st.hwnd.is_none() {
-            #[cfg(windows)]
-            if let Some(win) = app.get_webview_window(&overlay_label(&instance_id)) {
-                if let Ok(h) = win.hwnd() {
-                    st.hwnd = Some(h.0 as isize);
-                }
-            }
-        }
-        st.hwnd
-    };
-    if let Some(hwnd) = hwnd_opt {
-        apply_window_region(hwnd, &cleaned);
-    }
-    Ok(())
-}
-
+// app используется только в Windows-ветке ниже.
+#[cfg_attr(not(windows), allow(unused_variables))]
 #[tauri::command]
 fn save_position(app: AppHandle, x: i32, y: i32, agent_id: Option<String>) -> Result<(), String> {
     let agent_id = resolve_agent_id(agent_id);
@@ -2143,7 +3038,10 @@ fn show_hub_impl(app: &AppHandle) {
     }
 }
 
-fn ensure_instance_windows(app: &AppHandle, instance_id: &str) -> Result<(WebviewWindow, WebviewWindow), String> {
+fn ensure_instance_windows(
+    app: &AppHandle,
+    instance_id: &str,
+) -> Result<(WebviewWindow, WebviewWindow), String> {
     if let (Some(overlay), Some(chat)) = (
         app.get_webview_window(&overlay_label(instance_id)),
         app.get_webview_window(&chat_label(instance_id)),
@@ -2155,39 +3053,55 @@ fn ensure_instance_windows(app: &AppHandle, instance_id: &str) -> Result<(Webvie
     }
     let cfg = read_config(app);
     let appearance = cfg.get("appearance").cloned().unwrap_or_else(|| json!({}));
-    let cw = appearance.get("chat_width").and_then(Value::as_i64).unwrap_or(404).clamp(320, 640) as u32;
-    let ch = appearance.get("chat_height").and_then(Value::as_i64).unwrap_or(516).clamp(380, 760) as u32;
+    let cw = appearance
+        .get("chat_width")
+        .and_then(Value::as_i64)
+        .unwrap_or(404)
+        .clamp(320, 640) as u32;
+    let ch = appearance
+        .get("chat_height")
+        .and_then(Value::as_i64)
+        .unwrap_or(516)
+        .clamp(380, 760) as u32;
     let character = agent_character_value(&cfg, instance_id);
     let (size, side, top, bottom) = overlay_dimensions_for(&character);
     let ow = size + side * 2;
     let oh = size + top + bottom;
     let overlay_url = format!("overlay.html?instance={instance_id}&agent={instance_id}");
     let chat_url = format!("chat.html?instance={instance_id}&agent={instance_id}");
-    let overlay = WebviewWindowBuilder::new(app, overlay_label(instance_id), tauri::WebviewUrl::App(overlay_url.into()))
-        .title("Glebus")
-        .inner_size(ow as f64, oh as f64)
-        .transparent(true)
-        .decorations(false)
-        .always_on_top(true)
-        .skip_taskbar(true)
-        .shadow(false)
-        .resizable(false)
-        .visible(false)
-        .focused(false)
-        .build()
-        .map_err(|error| format!("Не удалось создать окно персонажа: {error}"))?;
-    let chat = WebviewWindowBuilder::new(app, chat_label(instance_id), tauri::WebviewUrl::App(chat_url.into()))
-        .title("Glebus — чат")
-        .inner_size(cw as f64, ch as f64)
-        .transparent(true)
-        .decorations(false)
-        .always_on_top(true)
-        .skip_taskbar(true)
-        .shadow(false)
-        .resizable(false)
-        .visible(false)
-        .build()
-        .map_err(|error| format!("Не удалось создать окно чата: {error}"))?;
+    let overlay = WebviewWindowBuilder::new(
+        app,
+        overlay_label(instance_id),
+        tauri::WebviewUrl::App(overlay_url.into()),
+    )
+    .title("Glebus")
+    .inner_size(ow as f64, oh as f64)
+    .transparent(true)
+    .decorations(false)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .shadow(false)
+    .resizable(false)
+    .visible(false)
+    .focused(false)
+    .build()
+    .map_err(|error| format!("Не удалось создать окно персонажа: {error}"))?;
+    let chat = WebviewWindowBuilder::new(
+        app,
+        chat_label(instance_id),
+        tauri::WebviewUrl::App(chat_url.into()),
+    )
+    .title("Glebus — чат")
+    .inner_size(cw as f64, ch as f64)
+    .transparent(true)
+    .decorations(false)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .shadow(false)
+    .resizable(false)
+    .visible(false)
+    .build()
+    .map_err(|error| format!("Не удалось создать окно чата: {error}"))?;
     // Кэшируем HWND свежесозданного оверлея и ставим hit-test сабкласс сразу при создании.
     #[cfg(windows)]
     let overlay_hwnd_isize: isize = overlay.hwnd().map(|h| h.0 as isize).unwrap_or(0);
@@ -2195,7 +3109,10 @@ fn ensure_instance_windows(app: &AppHandle, instance_id: &str) -> Result<(Webvie
     let overlay_hwnd_isize: isize = 0;
     if overlay_hwnd_isize != 0 {
         if let Ok(mut map) = app.state::<AppState>().instances.lock() {
-            map.entry(instance_id.to_string()).or_default().hwnd = Some(overlay_hwnd_isize);
+            set_instance_hwnd(
+                map.entry(instance_id.to_string()).or_default(),
+                overlay_hwnd_isize,
+            );
         }
         install_hit_test_subclass(overlay_hwnd_isize);
     }
@@ -2203,16 +3120,14 @@ fn ensure_instance_windows(app: &AppHandle, instance_id: &str) -> Result<(Webvie
     // чистим статичный реестр сабкласса (HWND может быть переиспользован следующим окном).
     let handle = app.clone();
     let moved_instance = instance_id.to_string();
-    overlay.on_window_event(move |event| {
-        match event {
-            WindowEvent::Moved(_) => {
-                let _ = position_chat_for(&handle, &moved_instance);
-            }
-            WindowEvent::Destroyed => {
-                cleanup_hit_test_subclass(overlay_hwnd_isize);
-            }
-            _ => {}
+    overlay.on_window_event(move |event| match event {
+        WindowEvent::Moved(_) => {
+            let _ = position_chat_for(&handle, &moved_instance);
         }
+        WindowEvent::Destroyed => {
+            cleanup_hit_test_subclass(overlay_hwnd_isize);
+        }
+        _ => {}
     });
     Ok((overlay, chat))
 }
@@ -2225,7 +3140,9 @@ fn launch_instance_impl(app: &AppHandle, agent_id: &str, hide_hub: bool) -> Resu
     let instance_id = sanitize_plain_id(agent_id).unwrap_or_else(|| "main".to_string());
     let (overlay, _chat) = ensure_instance_windows(app, &instance_id)?;
     let _ = apply_geometry_for(app, &instance_id);
-    overlay.show().map_err(|error| format!("Не удалось показать персонажа: {error}"))?;
+    overlay
+        .show()
+        .map_err(|error| format!("Не удалось показать персонажа: {error}"))?;
     let _ = overlay.set_always_on_top(true);
     // ensure_instance_windows регистрирует инстанс ДО показа окна; если в реестре его почему-то нет — добавляем сейчас,
     // чтобы list_instances сразу возвращал его и хаб мог перерисовать кнопки.
@@ -2233,20 +3150,31 @@ fn launch_instance_impl(app: &AppHandle, agent_id: &str, hide_hub: bool) -> Resu
         map.entry(instance_id.clone()).or_default();
     }
     if hide_hub {
-        if let Some(hub) = app.get_webview_window("hub") { let _ = hub.hide(); }
+        if let Some(hub) = app.get_webview_window("hub") {
+            let _ = hub.hide();
+        }
     }
     let _ = app.emit_to("hub", "instances-changed", json!({}));
     Ok(instance_id)
 }
 
 fn stop_instance_impl(app: &AppHandle, instance_id: &str) -> Result<(), String> {
-    let instance_id = sanitize_plain_id(instance_id).ok_or_else(|| "Некорректный id инстанса".to_string())?;
+    let instance_id =
+        sanitize_plain_id(instance_id).ok_or_else(|| "Некорректный id инстанса".to_string())?;
     // Метрики удаляются в Destroyed; сабкласс снимается при WM_NCDESTROY.
+    // Остановка агента отменяет активное выполнение инструментов.
     if let Some(state) = app.try_state::<AppState>() {
-        if let Ok(mut map) = state.instances.lock() { map.remove(&instance_id); }
+        cancel_active_run(&state, Some(&instance_id), None);
+        if let Ok(mut map) = state.instances.lock() {
+            map.remove(&instance_id);
+        }
     }
-    if let Some(chat) = app.get_webview_window(&chat_label(&instance_id)) { let _ = chat.close(); }
-    if let Some(overlay) = app.get_webview_window(&overlay_label(&instance_id)) { let _ = overlay.close(); }
+    if let Some(chat) = app.get_webview_window(&chat_label(&instance_id)) {
+        let _ = chat.close();
+    }
+    if let Some(overlay) = app.get_webview_window(&overlay_label(&instance_id)) {
+        let _ = overlay.close();
+    }
     let _ = app.emit_to("hub", "instances-changed", json!({}));
     Ok(())
 }
@@ -2272,7 +3200,9 @@ fn list_instances_impl(app: &AppHandle) -> Vec<String> {
 
 fn primary_instance_id(app: &AppHandle) -> String {
     let ids = list_instances_impl(app);
-    if ids.iter().any(|id| id == "main") { return "main".to_string(); }
+    if ids.iter().any(|id| id == "main") {
+        return "main".to_string();
+    }
     ids.into_iter().next().unwrap_or_else(|| "main".to_string())
 }
 
@@ -2294,7 +3224,8 @@ fn show_chat_for(app: &AppHandle, instance_id: &str) -> Result<(), String> {
     let instance_id = sanitize_plain_id(instance_id).unwrap_or_else(|| "main".to_string());
     let (_overlay, chat) = ensure_instance_windows(app, &instance_id)?;
     let _ = position_chat_for(app, &instance_id);
-    chat.show().map_err(|error| format!("Не удалось показать чат: {error}"))?;
+    chat.show()
+        .map_err(|error| format!("Не удалось показать чат: {error}"))?;
     let _ = chat.set_always_on_top(true);
     let _ = position_chat_for(app, &instance_id);
     let _ = chat.set_focus();
@@ -2360,8 +3291,11 @@ fn show_chat(app: AppHandle, instance_id: Option<String>) -> Result<(), String> 
 }
 
 #[tauri::command]
-fn hide_chat(app: AppHandle, instance_id: Option<String>) {
+fn hide_chat(app: AppHandle, state: tauri::State<'_, AppState>, instance_id: Option<String>) {
     let instance_id = resolve_agent_id(instance_id);
+    // Скрытие окна отменяет активное выполнение: ожидание согласия снимается,
+    // HTTP и дочерние процессы прерываются.
+    cancel_active_run(&state, Some(&instance_id), None);
     if let Some(chat) = app.get_webview_window(&chat_label(&instance_id)) {
         let _ = chat.hide();
     }
@@ -2380,27 +3314,47 @@ fn offer_clipboard(
     instance_id: Option<String>,
 ) -> Result<(), String> {
     let trimmed = text.trim().to_string();
-    if trimmed.is_empty() { return Ok(()); }
+    if trimmed.is_empty() {
+        return Ok(());
+    }
     let instance_id = resolve_agent_id(instance_id);
     if let Ok(mut map) = state.instances.lock() {
-        map.entry(instance_id.clone()).or_default().pending_clipboard = Some(trimmed.clone());
+        map.entry(instance_id.clone())
+            .or_default()
+            .pending_clipboard = Some(trimmed.clone());
     }
     // legacy fallback
-    if let Ok(mut slot) = state.pending_clipboard.lock() { *slot = Some(trimmed.clone()); }
+    if let Ok(mut slot) = state.pending_clipboard.lock() {
+        *slot = Some(trimmed.clone());
+    }
     show_chat_for(&app, &instance_id)?;
-    let _ = app.emit_to(chat_label(&instance_id), "clipboard-offer", json!({ "text": trimmed }));
+    let _ = app.emit_to(
+        chat_label(&instance_id),
+        "clipboard-offer",
+        json!({ "text": trimmed }),
+    );
     Ok(())
 }
 
 #[tauri::command]
-fn take_pending_clipboard(state: tauri::State<'_, AppState>, instance_id: Option<String>) -> Option<String> {
+fn take_pending_clipboard(
+    state: tauri::State<'_, AppState>,
+    instance_id: Option<String>,
+) -> Option<String> {
     let instance_id = resolve_agent_id(instance_id);
     if let Ok(mut map) = state.instances.lock() {
-        if let Some(slot) = map.get_mut(&instance_id).and_then(|s| s.pending_clipboard.take()) {
+        if let Some(slot) = map
+            .get_mut(&instance_id)
+            .and_then(|s| s.pending_clipboard.take())
+        {
             return Some(slot);
         }
     }
-    state.pending_clipboard.lock().ok().and_then(|mut slot| slot.take())
+    state
+        .pending_clipboard
+        .lock()
+        .ok()
+        .and_then(|mut slot| slot.take())
 }
 
 #[tauri::command]
@@ -2410,7 +3364,13 @@ fn quit_app(app: AppHandle) {
 
 fn create_tray(app: &AppHandle) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", "Открыть настройки", true, None::<&str>)?;
-    let toggle_main = MenuItem::with_id(app, "toggle_main", "Показать/скрыть Glebus", true, None::<&str>)?;
+    let toggle_main = MenuItem::with_id(
+        app,
+        "toggle_main",
+        "Показать/скрыть Glebus",
+        true,
+        None::<&str>,
+    )?;
     let launch = MenuItem::with_id(app, "launch", "Запустить персонажей", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Выход", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &toggle_main, &launch, &quit])?;
@@ -2427,7 +3387,9 @@ fn create_tray(app: &AppHandle) -> tauri::Result<()> {
                 if let Some(overlay) = app.get_webview_window(&overlay_label("main")) {
                     if overlay.is_visible().unwrap_or(false) {
                         let _ = overlay.hide();
-                        if let Some(chat) = app.get_webview_window(&chat_label("main")) { let _ = chat.hide(); }
+                        if let Some(chat) = app.get_webview_window(&chat_label("main")) {
+                            let _ = chat.hide();
+                        }
                     } else {
                         let _ = overlay.show();
                         let _ = overlay.set_always_on_top(true);
@@ -2497,8 +3459,8 @@ pub fn run() {
             set_clipboard_monitoring,
             apply_overlay_geometry,
             set_sprite_metrics,
+            set_sprite_silhouette,
             set_hitbox_metrics,
-            set_window_region,
             save_position,
             launch_pet,
             launch_agent,
@@ -2521,7 +3483,10 @@ pub fn run() {
             save_chat,
             create_chat,
             rename_chat,
-            delete_chat
+            delete_chat,
+            set_tool_permission,
+            set_command_allowlist,
+            copy_text_to_clipboard
         ])
         .setup(|app| {
             // При panic=abort сохраняем только версию, время и место сбоя, без данных чата.
@@ -2529,9 +3494,20 @@ pub fn run() {
             let previous = std::panic::take_hook();
             std::panic::set_hook(Box::new(move |info| {
                 if let Some(loc) = info.location() {
-                    let file = std::path::Path::new(loc.file()).file_name().unwrap_or_default();
-                    let _ = std::fs::write(&crash_log, format!("{} {:?} {:?}:{}:{}\n",
-                        env!("CARGO_PKG_VERSION"), std::time::SystemTime::now(), file, loc.line(), loc.column()));
+                    let file = std::path::Path::new(loc.file())
+                        .file_name()
+                        .unwrap_or_default();
+                    let _ = std::fs::write(
+                        &crash_log,
+                        format!(
+                            "{} {:?} {:?}:{}:{}\n",
+                            env!("CARGO_PKG_VERSION"),
+                            std::time::SystemTime::now(),
+                            file,
+                            loc.line(),
+                            loc.column()
+                        ),
+                    );
                 }
                 previous(info);
             }));
@@ -2555,7 +3531,12 @@ pub fn run() {
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 let label = window.label().to_string();
-                if label == "hub" || label == "overlay" || label == "chat" || label.starts_with("ov-") || label.starts_with("chat-") {
+                if label == "hub"
+                    || label == "overlay"
+                    || label == "chat"
+                    || label.starts_with("ov-")
+                    || label.starts_with("chat-")
+                {
                     api.prevent_close();
                     let _ = window.hide();
                 }
@@ -2570,4 +3551,185 @@ pub fn run() {
                 }
             }
         });
+}
+
+// ---------------------------------------------------------------------------
+// Тесты чистых функций конфигурации и истории
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod config_tests {
+    use super::*;
+
+    fn agent(id: &str, extra: Value) -> Value {
+        let mut base = json!({
+            "id": id,
+            "name": format!("Агент {id}"),
+            "role": "friend"
+        });
+        if let Some(map) = extra.as_object() {
+            for (key, value) in map {
+                base[key.as_str()] = value.clone();
+            }
+        }
+        base
+    }
+
+    #[test]
+    fn preserve_tool_permissions_keeps_current_over_incoming() {
+        let current = json!({
+            "agents": [
+                agent("a1", json!({ "tool_permissions": { "read_file": "allow", "create_file": "ask" } })),
+                agent("a2", json!({ "tool_permissions": { "run_command": "deny" } }))
+            ]
+        });
+        // Устаревшее сохранение из Хаба пытается откатить права.
+        let incoming = vec![
+            agent("a1", json!({ "tool_permissions": { "read_file": "deny" } })),
+            agent("a2", json!({})),
+        ];
+        let result = preserve_tool_permissions(&current, incoming);
+        assert_eq!(result[0]["tool_permissions"]["read_file"], "allow");
+        assert_eq!(result[0]["tool_permissions"]["create_file"], "ask");
+        assert_eq!(result[1]["tool_permissions"]["run_command"], "deny");
+    }
+
+    #[test]
+    fn preserve_tool_permissions_for_new_agents_starts_clean() {
+        let current = json!({ "agents": [] });
+        let incoming = vec![agent(
+            "a3",
+            json!({ "tool_permissions": { "read_file": "allow" } }),
+        )];
+        let result = preserve_tool_permissions(&current, incoming);
+        // Права нового агента не приходят из общего сохранения: только точечная запись.
+        // Без точечной записи — умолчания реестра (у read_file — allow).
+        let normalized = normalize_tool_permissions(result[0].get("tool_permissions"));
+        assert_eq!(normalized["read_file"], "allow");
+        assert_eq!(normalized["create_file"], "ask", "умолчание записи — ask");
+    }
+
+    #[test]
+    fn normalize_command_allowlist_drops_non_absolute_and_bad_glob() {
+        // Абсолютность — по правилам целевой ОС: тесты собираются и на Linux.
+        let (abs_git, abs_where, relative, extra) = if cfg!(windows) {
+            (
+                "C:\\Program Files\\Git\\bin\\git.exe".to_string(),
+                "C:\\Windows\\System32\\where.exe".to_string(),
+                "git.exe".to_string(),
+                "C:\\Tools\\tool.exe".to_string(),
+            )
+        } else {
+            (
+                "/usr/bin/git".to_string(),
+                "/usr/bin/where".to_string(),
+                "git".to_string(),
+                "/opt/tool".to_string(),
+            )
+        };
+        let mut cfg = json!({
+            "command_allowlist": [
+                { "exe": relative, "args": [] },                    // относительный путь
+                { "exe": abs_git, "args": ["status", "*"] },
+                { "exe": abs_where, "args": ["*", "x"] }, // * не последним
+                { "exe": extra }                         // args отсутствуют
+            ]
+        });
+        normalize_command_allowlist(&mut cfg);
+        let list = cfg["command_allowlist"].as_array().unwrap();
+        assert_eq!(
+            list.len(),
+            2,
+            "остаются только абсолютные пути и корректный argv"
+        );
+        assert_eq!(list[0]["exe"], abs_git);
+        assert_eq!(list[1]["args"], json!([]));
+    }
+
+    #[test]
+    fn normalize_search_caps_brave_key() {
+        let mut cfg = json!({ "search": { "brave_key": "x".repeat(400) } });
+        normalize_search(&mut cfg);
+        assert_eq!(cfg["search"]["brave_key"].as_str().unwrap().len(), 256);
+
+        let mut broken = json!({ "search": null });
+        normalize_search(&mut broken);
+        assert_eq!(broken["search"]["brave_key"], json!(""));
+    }
+
+    #[test]
+    fn normalize_chat_value_keeps_tool_messages_with_id() {
+        let chat = json!({
+            "id": "c1",
+            "agentId": "a1",
+            "title": "t",
+            "messages": [
+                { "role": "user", "content": "привет" },
+                { "role": "assistant", "content": null,
+                  "tool_calls": [{ "id": "t1", "type": "function",
+                                   "function": { "name": "read_file", "arguments": "{}" } }] },
+                { "role": "tool", "tool_call_id": "t1", "content": "{\"ok\":true}" },
+                { "role": "tool", "content": "без ID — не восстанавливается" },
+                { "role": "unknown-role", "content": "x" }
+            ]
+        });
+        let restored = normalize_chat_value(&chat).unwrap();
+        let messages = restored["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 3, "user + assistant + tool с ID");
+        assert_eq!(messages[2]["role"], "tool");
+        assert_eq!(messages[2]["tool_call_id"], "t1");
+        assert_eq!(messages[2]["content"], "{\"ok\":true}");
+    }
+
+    #[test]
+    fn normalize_chat_value_preserves_plan() {
+        let chat = json!({
+            "id": "c2", "agentId": "a1", "title": "t",
+            "plan": [
+                { "text": "шаг 1", "status": "done" },
+                { "text": "шаг 2", "status": "неверное" }
+            ],
+            "messages": []
+        });
+        let restored = normalize_chat_value(&chat).unwrap();
+        let plan = restored["plan"].as_array().unwrap();
+        assert_eq!(plan.len(), 2);
+        assert_eq!(plan[0]["status"], "done");
+        assert_eq!(
+            plan[1]["status"], "pending",
+            "неизвестный статус — в ожидании"
+        );
+    }
+
+    #[test]
+    fn normalize_agents_keeps_tool_permissions_and_root() {
+        let mut cfg = json!({
+            "agents": [
+                agent("a1", json!({
+                    "tool_permissions": { "read_file": "allow", "unknown_tool": "allow" },
+                    "tool_root": "  D:\\Проекты  "
+                }))
+            ]
+        });
+        normalize_agents(&mut cfg);
+        let agent = &cfg["agents"][0];
+        assert_eq!(agent["tool_permissions"]["read_file"], "allow");
+        assert_eq!(agent["tool_permissions"]["create_file"], "ask", "умолчание");
+        assert_eq!(
+            agent["tool_permissions"].get("unknown_tool"),
+            None,
+            "неизвестный инструмент не сохраняется"
+        );
+        assert_eq!(agent["tool_root"], "D:\\Проекты");
+    }
+
+    #[test]
+    fn find_agent_exact_never_falls_back_to_first() {
+        let cfg = json!({ "agents": [agent("a1", json!({})), agent("a2", json!({}))] });
+        assert!(find_agent_exact(&cfg, "a2").is_some());
+        assert!(
+            find_agent_exact(&cfg, "missing").is_none(),
+            "первый профиль не подставляется"
+        );
+    }
 }
