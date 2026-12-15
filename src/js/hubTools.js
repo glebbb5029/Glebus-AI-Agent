@@ -1,30 +1,60 @@
+import { t } from "./i18n.js";
+
 /**
- * Каталог из девяти инструментов агента: подписи для человека, границы
- * действия и право по умолчанию. Идентификаторы совпадают с реестром
- * инструментов в Rust (PR 1) — менять их можно только парой.
+ * Каталог прав агента: политика выхода за пределы рабочей папки (`external_directory`)
+ * и девять инструментов. Идентификаторы совпадают с Rust-стороной (`permission.rs` и `registry.rs`).
  */
 export const TOOLS = Object.freeze([
-  { id: "read_file", label: "Чтение файлов", hint: "Читает файлы и диапазоны строк в корне агента", defaultValue: "allow" },
-  { id: "find_files", label: "Поиск файлов", hint: "Ищет файлы по имени в корне агента", defaultValue: "allow" },
-  { id: "search_code", label: "Поиск по коду", hint: "Буквальный поиск текста с путём и строкой", defaultValue: "allow" },
-  { id: "create_file", label: "Создание файлов", hint: "Создаёт файлы без перезаписи существующих", defaultValue: "ask" },
-  { id: "edit_file", label: "Редактирование файлов", hint: "Правит файлы однозначной заменой", defaultValue: "ask" },
-  { id: "run_command", label: "Запуск команд", hint: "Исполняет только программы из белого списка", defaultValue: "ask" },
-  { id: "web_search", label: "Веб-поиск", hint: "Ищет в интернете: провайдер или Brave по отдельному ключу", defaultValue: "ask" },
-  { id: "web_fetch", label: "Чтение страниц", hint: "Открывает публичные HTTPS-страницы без авторизации", defaultValue: "ask" },
-  { id: "task_plan", label: "План задач", hint: "Ведёт список задач текущего диалога", defaultValue: "allow" },
+  {
+    id: "external_directory",
+    label: "External directory access (external_directory)",
+    hint: "Access to paths outside the chosen working directory; combined strictly with the tool permission (deny < ask < allow)",
+    defaultValue: "deny",
+    isPolicy: true,
+  },
+  { id: "read_file", label: "Read files", hint: "Reads text files and line ranges inside the working directory", defaultValue: "allow" },
+  { id: "find_files", label: "Find files", hint: "Finds files by name pattern inside the working directory", defaultValue: "allow" },
+  { id: "search_code", label: "Search code", hint: "Literal text search returning file path and line number", defaultValue: "allow" },
+  { id: "create_file", label: "Create files", hint: "Creates new files without overwriting existing ones", defaultValue: "ask" },
+  { id: "edit_file", label: "Edit files", hint: "Modifies files using unambiguous exact replacement", defaultValue: "ask" },
+  { id: "run_command", label: "Run commands", hint: "Executes only programs listed in the command allowlist", defaultValue: "ask" },
+  { id: "web_search", label: "Web search", hint: "Searches the web via provider search or Brave API key", defaultValue: "ask" },
+  { id: "web_fetch", label: "Web fetch", hint: "Fetches public HTTPS pages without authentication", defaultValue: "ask" },
+  { id: "task_plan", label: "Task plan", hint: "Manages the task checklist for the current dialog", defaultValue: "allow" },
 ]);
 
 export const TOOL_IDS = Object.freeze(TOOLS.map((tool) => tool.id));
+
+/** Компактное отображение пути к рабочей папке (последние 2 сегмента при длинном пути). */
+export function formatWorkingDirShort(rawPath) {
+  const clean = String(rawPath || "").trim();
+  if (!clean) return "";
+  const parts = clean.split(/[\\/]+/).filter(Boolean);
+  if (parts.length <= 2) return clean;
+  const sep = clean.includes("\\") ? "\\" : "/";
+  return `…${sep}${parts.slice(-2).join(sep)}`;
+}
 
 export const PERMISSION_VALUES = Object.freeze(["deny", "ask", "allow"]);
 
 // Подпись значения — обязательна: состояния различаются не только цветом.
 export const PERMISSION_LABELS = Object.freeze({
-  deny: "Запретить (deny)",
-  ask: "Спрашивать (ask)",
-  allow: "Разрешить (allow)",
+  deny: "Deny (deny)",
+  ask: "Ask (ask)",
+  allow: "Allow (allow)",
 });
+
+export function getPermissionLabel(value) {
+  return t(`perm.${value}`) || PERMISSION_LABELS[value] || value;
+}
+
+export function getToolLabel(tool) {
+  return t(`tool.${tool.id}.label`) || tool.label;
+}
+
+export function getToolHint(tool) {
+  return t(`tool.${tool.id}.hint`) || tool.hint;
+}
 
 export function isPermissionValue(value) {
   return PERMISSION_VALUES.includes(value);
@@ -58,29 +88,36 @@ function markPermissionClass(select, value) {
   select.classList.add(`perm-${value}`);
 }
 
-/** Строка одного инструмента: описание действия и выбор права. */
+/** Строка одного инструмента или политики: описание действия и выбор права. */
 export function createToolPermissionRow(tool, value, { onChange } = {}) {
   const row = document.createElement("div");
-  row.className = "tool-perm-row";
+  row.className = tool.isPolicy ? "tool-perm-row is-policy" : "tool-perm-row";
   row.dataset.tool = tool.id;
 
   const main = document.createElement("div");
   main.className = "tool-perm-main";
   const name = document.createElement("div");
   name.className = "tool-perm-name";
-  name.textContent = tool.label;
+  const labelText = getToolLabel(tool);
+  name.textContent = labelText;
+  if (tool.isPolicy) {
+    const badge = document.createElement("span");
+    badge.className = "perm-policy-badge";
+    badge.textContent = t("tools.policy.badge");
+    name.appendChild(badge);
+  }
   const hint = document.createElement("small");
   hint.className = "tool-perm-hint";
-  hint.textContent = tool.hint;
+  hint.textContent = getToolHint(tool);
   main.append(name, hint);
 
   const select = document.createElement("select");
   select.dataset.permissionSelect = tool.id;
-  select.setAttribute("aria-label", `Право инструмента «${tool.label}»`);
+  select.setAttribute("aria-label", labelText);
   for (const v of PERMISSION_VALUES) {
     const option = document.createElement("option");
     option.value = v;
-    option.textContent = PERMISSION_LABELS[v];
+    option.textContent = getPermissionLabel(v);
     select.appendChild(option);
   }
   select.value = value;
@@ -214,7 +251,7 @@ export function createAllowlistController({ host, entries, invoke, onValidationE
   function renderEmptyState() {
     const empty = document.createElement("p");
     empty.className = "muted allow-empty";
-    empty.textContent = "Список пуст. Добавьте первую команду — только программы из списка агент сможет запускать.";
+    empty.textContent = t("allowlist.empty");
     host.appendChild(empty);
   }
 
@@ -236,13 +273,13 @@ export function createAllowlistController({ host, entries, invoke, onValidationE
     args.spellcheck = false;
     args.value = formatArgsTemplate(entry.args);
     args.dataset.argsInput = "";
-    args.placeholder = "шаблон аргументов, например: status *";
-    args.setAttribute("aria-label", `Шаблон аргументов — запись ${index + 1}`);
+    args.placeholder = t("allowlist.args_placeholder");
+    args.setAttribute("aria-label", `Args ${index + 1}`);
 
     const removeBtn = document.createElement("button");
     removeBtn.type = "button";
     removeBtn.className = "btn mini danger-icon";
-    removeBtn.textContent = "Удалить";
+    removeBtn.textContent = t("btn.delete");
 
     async function commitEdit() {
       const result = toAllowlistEntry(exe.value, args.value);

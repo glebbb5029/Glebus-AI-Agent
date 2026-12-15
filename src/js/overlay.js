@@ -8,7 +8,6 @@ import { agentEmotions, applyAppearance, clamp, getEmotionHitbox, getInstanceCon
 const win = getCurrentWindow();
 const host = document.getElementById("spriteHost");
 const rotator = document.getElementById("spriteRotate");
-const bulb = document.getElementById("bulb");
 
 const ctx = getInstanceContext();
 const INSTANCE_ID = ctx.instanceId;
@@ -71,8 +70,6 @@ let lastFrameTime = performance.now();
 let rafId = null;
 let lastTransform = "";
 
-let bulbTimer = null;
-let bulbText = "";
 let reportedTop = -1;
 // Активный хитбокс текущего спрайта в долях картинки (0..1): {left, top, right, bottom}.
 let activeHitbox = { left: 0, top: 0, right: 1, bottom: SPRITE_BOTTOM_RATIO };
@@ -109,7 +106,6 @@ async function queueConfigRefresh() {
 async function init() {
   await refreshConfig();
   bindDrag();
-  bindBulb();
 
   await listen("config-changed", queueConfigRefresh);
 
@@ -121,10 +117,6 @@ async function init() {
   await listen("emotion-changed", (event) => {
     const { emotion, autoResetMs } = event.payload || {};
     if (!dragging && !flying) setEmotion(emotion || "idle", autoResetMs ?? 2000);
-  });
-
-  await listen("clipboard-text", (event) => {
-    if (typeof event.payload === "string" && event.payload.trim()) showBulb(event.payload);
   });
 
   window.addEventListener("keydown", (event) => {
@@ -405,7 +397,7 @@ async function reportSilhouette(measure) {
   } catch {}
 }
 
-/** Угол, лампочка, позиция и захват в Rust: из них и последнего силуэта
+/** Угол, позиция и захват в Rust: из них и последнего силуэта
  * пересобирается маска (пересборка внутри дедуплицируется по корзине угла/масштаба). */
 function reportMaskState() {
   invoke("set_hitbox_metrics", {
@@ -414,7 +406,6 @@ function reportMaskState() {
     winY: Math.round(posY * scale),
     held: hitboxHeld,
     angle,
-    bulbVisible: !bulb.hidden,
   }).catch(() => {});
 }
 
@@ -429,29 +420,6 @@ async function setEmotion(emotion, autoResetMs = 2000) {
   if (next !== idleId && autoResetMs > 0) {
     emotionTimer = setTimeout(() => setEmotion(idleId, 0), autoResetMs);
   }
-}
-
-function showBulb(text) {
-  bulbText = text; bulb.hidden = false;
-  // Регион/маска должны получить прямоугольник лампочки сразу при появлении...
-  reportMaskState();
-  clearTimeout(bulbTimer);
-  bulbTimer = setTimeout(() => {
-    bulb.hidden = true; bulbText = "";
-    // ...и потерять его при скрытии, иначе над головой останется мёртвая зона.
-    reportMaskState();
-  }, 5000);
-}
-
-function bindBulb() {
-  bulb.addEventListener("click", async (event) => {
-    event.stopPropagation();
-    const text = bulbText;
-    bulb.hidden = true; bulbText = ""; clearTimeout(bulbTimer);
-    reportMaskState();
-    if (!text) return;
-    try { await invoke("offer_clipboard", { text, instanceId: INSTANCE_ID }); } catch {}
-  });
 }
 
 function pivot() {
@@ -491,10 +459,7 @@ function bindDrag() {
 function onPointerDown(event) {
   if (event.button !== 0) return;
   // Клик вне хитбокса игнорируем полностью — прозрачные поля окна кликабельны для окон под ним.
-  // Исключение: лампочка буфера (.bulb) — она сидит над хитбоксом и должна быть кликабельной.
-  const onBulb = event.target && (event.target === bulb || bulb.contains(event.target));
-  if (!onBulb && !pointInHitbox(event.clientX, event.clientY)) return;
-  if (onBulb) return; // обработчик клика лампочки сделает всё сам
+  if (!pointInHitbox(event.clientX, event.clientY)) return;
   event.preventDefault();
   pointerId = event.pointerId;
   // Захват на одном элементе (host): и установка, и освобождение — window не участвует.

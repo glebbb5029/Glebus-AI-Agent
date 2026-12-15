@@ -22,12 +22,14 @@ import {
   normalizeHitbox,
   showToast,
 } from "./shared.js";
-import { HIDE_SAVE_TABS, TAB_META } from "./tabs.js";
+import { HIDE_SAVE_TABS, getTabMeta } from "./tabs.js";
+import { applyDomTranslations, getLang, normalizeLang, setLang, t } from "./i18n.js";
 import { renderSupportCards } from "./support.js";
 import {
   TOOLS,
   createAllowlistController,
   createToolPermissionRow,
+  formatWorkingDirShort,
   hasPartialPermissions,
   normalizeToolPermissions,
   renderSkeletonRows,
@@ -78,7 +80,9 @@ const UI = {
   appearanceChatHeight: $("appearanceChatHeight"), appearanceChatHeightValue: $("appearanceChatHeightValue"),
   appearanceFontSize: $("appearanceFontSize"), appearanceFontSizeValue: $("appearanceFontSizeValue"),
   appearanceRadius: $("appearanceRadius"), appearanceRadiusValue: $("appearanceRadiusValue"),
+  appearanceStage: $("appearanceStage"),
   appearancePreview: $("appearancePreview"),
+  appearancePreviewSize: $("appearancePreviewSize"),
   exitBtn: $("exitBtn"),
   sessionIn: $("sessionIn"),
   sessionOut: $("sessionOut"),
@@ -92,7 +96,10 @@ const UI = {
   newModel: $("newModel"),
   addModelBtn: $("addModelBtn"),
   removeModelBtn: $("removeModelBtn"),
-  contextLimit: $("contextLimit"),
+  reasoningEffort: $("reasoningEffort"),
+  probeEffortsBtn: $("probeEffortsBtn"),
+  supportedEfforts: $("supportedEfforts"),
+  contextWindow: $("contextWindow"),
   inPrice: $("inPrice"),
   outPrice: $("outPrice"),
   emotionGrid: $("emotionGrid"),
@@ -122,16 +129,17 @@ const UI = {
   hitboxTop: $("hitboxTop"), hitboxTopValue: $("hitboxTopValue"),
   hitboxBottom: $("hitboxBottom"), hitboxBottomValue: $("hitboxBottomValue"),
   systemPrompt: $("systemPrompt"),
-  grumpyMode: $("grumpyMode"),
-  clipboardToggle: $("clipboardToggle"),
-  privacyState: $("privacyState"),
-  privacyModal: $("privacyModal"),
-  privacyConfirm: $("privacyConfirm"),
-  privacyCancel: $("privacyCancel"),
+  languageSelect: $("languageSelect"),
   supportWallets: $("supportWallets"),
   toolPermAgent: $("toolPermAgent"),
   toolPermRows: $("toolPermRows"),
   toolPermHint: $("toolPermHint"),
+  toolRootPath: $("toolRootPath"),
+  pickToolRootBtn: $("pickToolRootBtn"),
+  clearToolRootBtn: $("clearToolRootBtn"),
+  editorToolRootPath: $("editorToolRootPath"),
+  editorPickToolRootBtn: $("editorPickToolRootBtn"),
+  editorClearToolRootBtn: $("editorClearToolRootBtn"),
   allowlistRows: $("allowlistRows"),
   newAllowExe: $("newAllowExe"),
   newAllowArgs: $("newAllowArgs"),
@@ -161,13 +169,23 @@ const images = {};
 // Инициализация
 // ---------------------------------------------------------------------------
 
+let activeTab = "agents";
+
+function updateTabHeader(tab = activeTab) {
+  const meta = getTabMeta(tab);
+  if (UI.tabTitle) UI.tabTitle.textContent = meta[0];
+  if (UI.tabSubtitle) {
+    UI.tabSubtitle.textContent = meta[1] || "";
+    UI.tabSubtitle.hidden = !meta[1];
+  }
+}
+
 function switchTab(tab) {
+  activeTab = tab;
   document.querySelectorAll(".rail-btn[data-tab]").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
   document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("active", p.dataset.panel === tab));
   UI.saveBtn.hidden = HIDE_SAVE_TABS.has(tab);
-  const meta = TAB_META[tab] || TAB_META.agents;
-  if (UI.tabTitle) UI.tabTitle.textContent = meta[0];
-  if (UI.tabSubtitle) UI.tabSubtitle.textContent = meta[1];
+  updateTabHeader(tab);
   if (tab === "dialogs") loadDialogs().catch(() => {});
   if (tab === "agents" || tab === "launch") refreshRunning().catch(() => {});
 }
@@ -206,19 +224,97 @@ async function init() {
     editingAgentId = agentById(editingAgentId)?.id || "main";
     await bootstrapData();
   } catch (error) {
-    showToast(`Не удалось загрузить настройки: ${error}`, true);
+    showToast(t("toast.load_error", { err: error }), true);
     // Карточки прав и белого списка показывают ошибку с действием восстановления.
     renderPermissionsCard();
     renderAllowlistCard();
   }
 
-  if (config?.privacy?.clipboard_enabled) {
-    invoke("set_clipboard_monitoring", { enabled: true }).catch(() => {});
-  }
-
   await listen("usage-updated", (event) => updateSession(event.payload || {}));
   await listen("instances-changed", async () => { await refreshRunning(); });
   await listen("chats-changed", async () => { await loadDialogs(); });
+  await listen("chat-size-changed", (event) => {
+    const p = event.payload || {};
+    if (!config?.appearance) return;
+    if (p.chat_width) config.appearance.chat_width = clamp(Number(p.chat_width), 320, 960);
+    if (p.chat_height) config.appearance.chat_height = clamp(Number(p.chat_height), 380, 960);
+    renderAppearanceUi(normalizeAppearance(config.appearance));
+  });
+  await listen("config-changed", async () => {
+    try {
+      config = await invoke("load_config");
+      applyLanguageUi(config?.language);
+      renderEffortControls();
+      renderPermissionsCard();
+      renderEditorToolRoot();
+      renderAgentsList();
+    } catch {}
+  });
+  await listen("tool-permissions-changed", async () => {
+    try {
+      config = await invoke("load_config");
+      renderPermissionsCard();
+    } catch {}
+  });
+  await listen("tool-root-changed", async () => {
+    try {
+      config = await invoke("load_config");
+      renderPermissionsCard();
+      renderEditorToolRoot();
+      renderAgentsList();
+    } catch {}
+  });
+}
+
+function applyLanguageUi(lang) {
+  const active = setLang(normalizeLang(lang));
+  if (UI.languageSelect) UI.languageSelect.value = active;
+  applyDomTranslations(document, active);
+  updateTabHeader(activeTab);
+  getVersion().then((v) => {
+    const el = $("appVersion");
+    if (el) el.textContent = t("settings.app.version", { v });
+  }).catch(() => {});
+}
+
+function parseEffortsInput(raw) {
+  const seen = new Set();
+  const list = [];
+  for (const part of String(raw || "").split(/[,\s]+/)) {
+    const clean = part.trim();
+    if (!clean || clean.toLowerCase() === "off" || seen.has(clean.toLowerCase())) continue;
+    seen.add(clean.toLowerCase());
+    list.push(clean);
+  }
+  return list.length ? list : ["low", "medium", "high"];
+}
+
+function renderEffortControls() {
+  if (!config?.api) return;
+  const efforts = parseEffortsInput(
+    Array.isArray(config.api.supported_efforts)
+      ? config.api.supported_efforts.join(", ")
+      : "low, medium, high"
+  );
+  const current = String(config.api.reasoning_effort || "off").trim() || "off";
+  if (UI.supportedEfforts && document.activeElement !== UI.supportedEfforts) {
+    UI.supportedEfforts.value = efforts.join(", ");
+  }
+  if (UI.reasoningEffort) {
+    UI.reasoningEffort.replaceChildren();
+    const offOpt = document.createElement("option");
+    offOpt.value = "off";
+    offOpt.textContent = t("editor.api.effort_off");
+    UI.reasoningEffort.appendChild(offOpt);
+    const all = current !== "off" && !efforts.includes(current) ? [current, ...efforts] : efforts;
+    for (const level of all) {
+      const opt = document.createElement("option");
+      opt.value = level;
+      opt.textContent = level;
+      UI.reasoningEffort.appendChild(opt);
+    }
+    UI.reasoningEffort.value = current;
+  }
 }
 
 /** Загружает данные конфигурации во все экраны хаба, включая права и белый список. */
@@ -233,6 +329,7 @@ async function bootstrapData() {
 }
 
 function applyConfigToUi(cfg) {
+  applyLanguageUi(cfg?.language);
   const agent = agentById(editingAgentId);
   emotions = normalizeEmotions(agent?.emotions ?? cfg.character?.emotions);
   renderAgentSelects();
@@ -248,10 +345,17 @@ function applyConfigToUi(cfg) {
 
   UI.baseUrl.value = cfg.api.base_url || "https://api.openai.com/v1";
   UI.apiKey.value = cfg.api.api_key || "";
-  UI.contextLimit.value = cfg.api.context_limit ?? 16;
+  if (UI.contextWindow) {
+    UI.contextWindow.value = clamp(
+      Number(agent?.context_window ?? cfg.api.context_window) || 128000,
+      4096,
+      2000000
+    );
+  }
   UI.inPrice.value = cfg.api.input_price_per_1m ?? 0.15;
   UI.outPrice.value = cfg.api.output_price_per_1m ?? 0.6;
   renderModelSelect();
+  renderEffortControls();
 
   const character = agent || cfg.character || {};
   const size = clamp(Number(character.size) || 160, 80, 350);
@@ -269,11 +373,8 @@ function applyConfigToUi(cfg) {
   UI.bgBandValue.textContent = UI.bgBand.value;
 
   UI.systemPrompt.value = agent?.system_prompt ?? cfg.persona?.system_prompt ?? "";
-  UI.grumpyMode.checked = Boolean(agent?.grumpy_mode ?? cfg.persona?.grumpy_mode);
   if (UI.editorAgentName) UI.editorAgentName.value = agent?.name || "Glebus";
-
-  UI.clipboardToggle.checked = Boolean(cfg.privacy?.clipboard_enabled);
-  UI.privacyState.textContent = UI.clipboardToggle.checked ? "включено" : "выключено";
+  renderEditorToolRoot();
 
   renderPermissionsCard();
   renderAllowlistCard();
@@ -340,7 +441,7 @@ function buildEmotionCards() {
       <div class="emotion-actions">
         <button class="btn mini ghost upload" type="button">Загрузить</button>
         <button class="btn mini ghost reset" type="button">Сброс</button>
-        <button class="btn mini danger-icon remove" type="button" title="Удалить эмоцию">✕</button>
+        <button class="btn mini danger-icon remove" type="button" title="${t("btn.delete")}"><svg class="inline-icon" style="color:currentColor" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
       </div>
     `;
     const nameInput = card.querySelector(".emotion-name-input");
@@ -420,7 +521,7 @@ async function addEmotion() {
   const name = sanitizeEmotionName(UI.newEmotionName.value);
   if (!name) return;
   if (emotions.some((item) => item.name.toLowerCase() === name.toLowerCase())) {
-    showToast("Эмоция с таким названием уже есть", true);
+    showToast(t("toast.emotion_exists"), true);
     return;
   }
   const id = uniqueEmotionId();
@@ -433,7 +534,7 @@ async function addEmotion() {
   renderSizePreview();
   await renderBackgroundPreview();
   await saveConfig(true);
-  showToast(`Эмоция «${name}» добавлена — загрузите для неё картинку`);
+  showToast(t("toast.emotion_added", { name }));
 }
 
 async function removeEmotion(id) {
@@ -452,7 +553,7 @@ async function removeEmotion(id) {
   renderSizePreview();
   await renderBackgroundPreview();
   await saveConfig(true);
-  showToast(`Эмоция «${removed?.name || id}» удалена`);
+  showToast(t("toast.emotion_deleted", { name: removed?.name || id }));
 }
 
 async function renameEmotion(id, value) {
@@ -468,7 +569,7 @@ async function renameEmotion(id, value) {
       (item) => item.id !== id && item.name.toLowerCase() === name.toLowerCase()
     )
   ) {
-    showToast("Эмоция с таким названием уже есть", true);
+    showToast(t("toast.emotion_exists"), true);
     buildEmotionCards();
     return;
   }
@@ -476,7 +577,7 @@ async function renameEmotion(id, value) {
   syncEditingAgentToConfig();
   buildEmotionCards();
   await saveConfig(true);
-  showToast(`Эмоция переименована в «${name}»`);
+  showToast(t("toast.emotion_renamed", { name }));
 }
 
 function renderSizePreview() {
@@ -679,7 +780,7 @@ async function onHitboxPointerUp(event) {
   if (box) {
     previewState.dragBox = null;
     await commitHitbox(box, { applyAll: Boolean(UI.hitboxApplyAll?.checked) });
-    showToast(UI.hitboxApplyAll?.checked ? "Общий хитбокс сохранён" : `Хитбокс эмоции «${emotionName(activeEmotion)}» обрезан`);
+    showToast(UI.hitboxApplyAll?.checked ? t("toast.hitbox_saved_all") : t("toast.hitbox_saved", { name: emotionName(activeEmotion) }));
   }
 }
 
@@ -1056,7 +1157,7 @@ async function applyBackgroundToActiveImage() {
         : "Фон не изменён (прозрачный PNG или режим без удаления)"
     );
   } catch (error) {
-    showToast(`Не удалось обработать изображение: ${error}`, true);
+    showToast(t("toast.img_process_error", { err: error }), true);
   } finally {
     UI.applyBgBtn.disabled = false;
   }
@@ -1083,7 +1184,7 @@ async function uploadImage(emotion) {
 
     const dataUrl = await invoke("read_image_file", { path: selected });
     if (!dataUrl || typeof dataUrl !== "string") {
-      showToast("Не удалось прочитать файл", true);
+      showToast(t("toast.file_read_error"), true);
       return;
     }
 
@@ -1174,12 +1275,14 @@ function removeModel() {
 
 function syncEditingAgentToConfig() {
   if (!config) return;
+  const ctxWin = clamp(Number(UI.contextWindow?.value) || config.api?.context_window || 128000, 4096, 2000000);
   if (!Array.isArray(config.agents) || !config.agents.length) {
     config.agents = [{
       id: "main", name: "Glebus", created_at: Date.now(),
       size: 160, emotions: emotions.map((i) => ({ ...i })),
       background: getBgSettings(), images: {}, pos_x: null, pos_y: null,
-      system_prompt: config.persona?.system_prompt || "", grumpy_mode: Boolean(config.persona?.grumpy_mode),
+      system_prompt: config.persona?.system_prompt || "",
+      context_window: ctxWin,
       last_chat_id: null,
     }];
   }
@@ -1191,7 +1294,7 @@ function syncEditingAgentToConfig() {
   if (!agent.images || typeof agent.images !== "object") agent.images = {};
   for (const emo of emotions) if (!(emo.id in agent.images)) agent.images[emo.id] = "";
   agent.system_prompt = UI.systemPrompt.value;
-  agent.grumpy_mode = UI.grumpyMode.checked;
+  agent.context_window = ctxWin;
   // legacy-зеркало для совместимости старого пути main
   if (editingAgentId === "main") {
     config.character.size = agent.size;
@@ -1211,9 +1314,11 @@ function collectConfig() {
   if (!next.api.saved_models.includes(next.api.model)) {
     next.api.saved_models.unshift(next.api.model);
   }
-  next.api.context_limit = clamp(Number(UI.contextLimit.value) || 16, 2, 64);
+  next.api.context_window = clamp(Number(UI.contextWindow?.value) || next.api.context_window || 128000, 4096, 2000000);
   next.api.input_price_per_1m = Math.max(0, Number(UI.inPrice.value) || 0);
   next.api.output_price_per_1m = Math.max(0, Number(UI.outPrice.value) || 0);
+  if (UI.reasoningEffort) next.api.reasoning_effort = UI.reasoningEffort.value || "off";
+  if (UI.supportedEfforts) next.api.supported_efforts = parseEffortsInput(UI.supportedEfforts.value);
 
   // Синхронизируем редактируемого агента из полей UI.
   const prevConfig = config;
@@ -1224,10 +1329,9 @@ function collectConfig() {
   next.agents = synced.agents;
   next.character = synced.character;
 
+  next.language = UI.languageSelect?.value || getLang();
   next.persona.system_prompt = UI.systemPrompt.value;
-  next.persona.grumpy_mode = UI.grumpyMode.checked;
   next.appearance = collectAppearance();
-  next.privacy.clipboard_enabled = UI.clipboardToggle.checked;
 
   return next;
 }
@@ -1244,10 +1348,10 @@ async function saveConfig(silent = true, opts = {}) {
       emitTo(`ov-${id}`, "config-changed").catch(() => {});
       if (!opts.hitboxAgent) emitTo(`chat-${id}`, "config-changed").catch(() => {});
     }
-    if (!silent) showToast("Настройки сохранены");
+    if (!silent) showToast(t("toast.saved"));
     return saved;
   } catch (error) {
-    showToast(`Ошибка сохранения: ${error}`, true);
+    showToast(t("toast.save_error", { err: error }), true);
     return null;
   }
 }
@@ -1258,38 +1362,6 @@ const autoSaveBackground = debounce(async () => {
   await saveConfig(true);
   await renderBackgroundPreview();
 }, 220);
-
-// ---------------------------------------------------------------------------
-// Приватность и системные действия
-// ---------------------------------------------------------------------------
-
-async function setClipboardEnabled(enabled) {
-  UI.clipboardToggle.checked = enabled;
-  UI.privacyState.textContent = enabled ? "включено" : "выключено";
-  config.privacy.clipboard_enabled = enabled;
-  await saveConfig(true);
-  try {
-    await invoke("set_clipboard_monitoring", { enabled });
-  } catch (error) {
-    showToast(`Не удалось переключить мониторинг: ${error}`, true);
-  }
-}
-
-function onClipboardToggle() {
-  const enabled = UI.clipboardToggle.checked;
-  if (enabled && !config.privacy.clipboard_consent_acknowledged) {
-    UI.clipboardToggle.checked = false;
-    UI.privacyModal.classList.remove("hidden");
-    return;
-  }
-  setClipboardEnabled(enabled);
-}
-
-async function confirmPrivacy() {
-  config.privacy.clipboard_consent_acknowledged = true;
-  UI.privacyModal.classList.add("hidden");
-  await setClipboardEnabled(true);
-}
 
 function updateSession(session) {
   UI.sessionIn.textContent = formatTokens(session.inputTokens ?? session.input_tokens ?? 0);
@@ -1310,10 +1382,10 @@ function escapeHtml(value) {
 // ---------------------------------------------------------------------------
 
 function bindSettings() {
-  getVersion().then(v => { $("appVersion").textContent = "Версия " + v; }).catch(() => {});
+  getVersion().then((v) => { $("appVersion").textContent = t("settings.app.version", { v }); }).catch(() => {});
   const openDataDir = $("openDataDir");
   openDataDir.addEventListener("click", async () => {
-    try { await invoke("open_data_dir"); } catch (e) { showToast(`Не удалось открыть папку: ${e}`, true); }
+    try { await invoke("open_data_dir"); } catch (e) { showToast(t("toast.open_dir_error", { err: e }), true); }
   });
   const dialog = $("uninstallDialog");
   const confirm = $("confirmUninstall");
@@ -1365,7 +1437,7 @@ async function reloadConfigAndRerender() {
   config = await invoke("load_config");
   editingAgentId = agentById(editingAgentId)?.id || "main";
   await bootstrapData();
-  showToast("Настройки загружены");
+  showToast(t("toast.config_loaded"));
 }
 
 function renderPermissionsCard() {
@@ -1396,14 +1468,68 @@ function renderPermissionsCard() {
   renderToolPermRows();
 }
 
+function renderRootDisplay(pathEl, clearBtn, dir) {
+  const value = typeof dir === "string" ? dir.trim() : "";
+  if (pathEl) {
+    pathEl.textContent = value || t("tools.root.none");
+    pathEl.title = value || t("tools.root.none_title");
+    pathEl.classList.toggle("has-dir", Boolean(value));
+  }
+  if (clearBtn) clearBtn.disabled = !value;
+}
+
+function renderEditorToolRoot() {
+  const agent = agentById(editingAgentId);
+  renderRootDisplay(UI.editorToolRootPath, UI.editorClearToolRootBtn, agent?.tool_root);
+}
+
+async function pickAgentToolRoot(agentId) {
+  const agent = (config?.agents || []).find((a) => a.id === agentId);
+  if (!agent) return;
+  try {
+    const selected = await open({
+      directory: true,
+      multiple: false,
+      defaultPath: agent.tool_root || undefined,
+      title: `Выберите рабочую папку для «${agent.name || agent.id}»`,
+    });
+    if (!selected || typeof selected !== "string") return;
+    const saved = await invoke("set_agent_tool_root", { agentId: agent.id, path: selected });
+    agent.tool_root = saved;
+    renderToolPermRows();
+    renderEditorToolRoot();
+    renderAgentsList();
+    showToast(t("toast.root_updated", { dir: saved }));
+  } catch (error) {
+    showToast(t("toast.root_error", { err: error }), true);
+  }
+}
+
+async function clearAgentToolRoot(agentId) {
+  const agent = (config?.agents || []).find((a) => a.id === agentId);
+  if (!agent) return;
+  try {
+    await invoke("set_agent_tool_root", { agentId: agent.id, path: null });
+    agent.tool_root = null;
+    renderToolPermRows();
+    renderEditorToolRoot();
+    renderAgentsList();
+    showToast(t("toast.root_cleared"));
+  } catch (error) {
+    showToast(t("toast.root_clear_error", { err: error }), true);
+  }
+}
+
 function renderToolPermRows() {
   const agents = config?.agents || [];
   const agent = agents.find((a) => a.id === UI.toolPermAgent.value) || agents[0];
   if (!agent) {
     UI.toolPermRows.replaceChildren();
+    renderRootDisplay(UI.toolRootPath, UI.clearToolRootBtn, null);
     return;
   }
   if (UI.toolPermAgent.value !== agent.id) UI.toolPermAgent.value = agent.id;
+  renderRootDisplay(UI.toolRootPath, UI.clearToolRootBtn, agent.tool_root);
   const perms = normalizeToolPermissions(agent.tool_permissions);
   UI.toolPermRows.replaceChildren();
   for (const tool of TOOLS) {
@@ -1413,7 +1539,10 @@ function renderToolPermRows() {
         agentId: agent.id,
         toolId: tool.id,
         invoke,
-        onError: (error) => showToast(`Не удалось сохранить право «${tool.label}»: ${error}`, true),
+        onSuccess: ({ toolId, permission }) => {
+          agent.tool_permissions = { ...(agent.tool_permissions || perms), [toolId]: permission };
+        },
+        onError: (error) => showToast(t("toast.perm_error", { label: tool.label, err: error }), true),
       });
     });
     UI.toolPermRows.appendChild(row);
@@ -1441,10 +1570,10 @@ function renderAllowlistCard() {
     entries: config.command_allowlist,
     invoke,
     onValidationError: (message) => showAllowlistError(message),
-    onSaveError: (error) => showToast(`Не удалось сохранить белый список: ${error}`, true),
+    onSaveError: (error) => showToast(t("toast.allowlist_error", { err: error }), true),
     onSaved: () => {
       showAllowlistError("");
-      showToast("Белый список команд обновлён");
+      showToast(t("toast.allowlist_updated"));
     },
   });
   allowlistController.render();
@@ -1483,9 +1612,9 @@ function selectElementText(el) {
 async function copySupportAddress(wallet) {
   try {
     await invoke("copy_text_to_clipboard", { text: wallet.address });
-    showToast(`Адрес ${wallet.label} скопирован в буфер обмена`);
+    showToast(t("toast.wallet_copied", { label: wallet.label }));
   } catch (error) {
-    showToast(`Не удалось скопировать: ${error} — выделите адрес и скопируйте вручную`, true);
+    showToast(t("toast.wallet_copy_failed", { err: error }), true);
     selectElementText(UI.supportWallets?.querySelector(`[data-wallet="${wallet.id}"] .support-address`));
   }
 }
@@ -1503,7 +1632,7 @@ function renderAgentSelects() {
     const prev = select.value;
     select.innerHTML = "";
     if (withAll) {
-      const o = document.createElement("option"); o.value = "all"; o.textContent = "Все агенты"; select.appendChild(o);
+      const o = document.createElement("option"); o.value = "all"; o.textContent = t("dialogs.all_agents"); select.appendChild(o);
     }
     for (const a of agents) {
       const o = document.createElement("option"); o.value = a.id; o.textContent = a.name || a.id; select.appendChild(o);
@@ -1515,7 +1644,7 @@ function renderAgentSelects() {
   fill(UI.dialogsAgentFilter, true);
   if (UI.editorAgentSelect) UI.editorAgentSelect.value = editingAgentId;
   if (UI.launchAgentSelect && !UI.launchAgentSelect.value && agents.length) UI.launchAgentSelect.value = editingAgentId;
-  if (UI.agentsCount) UI.agentsCount.textContent = `Агентов: ${agents.length}`;
+  if (UI.agentsCount) UI.agentsCount.textContent = t("agents.count", { n: agents.length });
 }
 
 function uniqueAgentId() {
@@ -1536,9 +1665,9 @@ function agentNameTaken(name, exceptId) {
 }
 
 async function createAgent(name) {
-  const clean = normalizeAgentName(name) || `Агент ${(config?.agents?.length || 0) + 1}`;
+  const clean = normalizeAgentName(name) || `Agent ${(config?.agents?.length || 0) + 1}`;
   if (agentNameTaken(clean)) {
-    showToast(`Агент с именем «${clean}» уже istnieje — выберите другое имя`, true);
+    showToast(t("toast.agent_name_taken", { name: clean }), true);
     return;
   }
   const base = agentById(editingAgentId) || config?.agents?.[0];
@@ -1549,7 +1678,7 @@ async function createAgent(name) {
     background: structuredClone(base?.background || getBgSettings()),
     images: {}, pos_x: null, pos_y: null,
     system_prompt: base?.system_prompt || UI.systemPrompt.value || "",
-    grumpy_mode: Boolean(base?.grumpy_mode ?? UI.grumpyMode.checked),
+    context_window: Number(base?.context_window ?? UI.contextWindow?.value) || 128000,
     last_chat_id: null,
   };
   for (const e of agent.emotions) agent.images[e.id] = structuredClone(base?.images?.[e.id] || "");
@@ -1561,15 +1690,15 @@ async function createAgent(name) {
   renderSizePreview();
   await renderBackgroundPreview();
   renderAgentsList();
-  showToast(`Агент «${clean}» создан`);
+  showToast(t("toast.agent_created", { name: clean }));
 }
 
 async function deleteEditingAgent() {
   const agents = config?.agents || [];
-  if (agents.length <= 1) { showToast("Нельзя удалить последнего агента", true); return; }
+  if (agents.length <= 1) { showToast(t("toast.cannot_delete_last_agent"), true); return; }
   const victim = agentById(editingAgentId);
   if (!victim) return;
-  if (!confirm(`Удалить агента «${victim.name}»? Его чаты останутся в истории, но сам профиль будет удалён.`)) return;
+  if (!confirm(`${t("editor.delete_agent")} «${victim.name}»?`)) return;
   if (isRunning(victim.id)) { try { await invoke("stop_agent", { agentId: victim.id }); } catch {} }
   config.agents = agents.filter((a) => a.id !== victim.id);
   editingAgentId = config.agents[0].id;
@@ -1579,7 +1708,7 @@ async function deleteEditingAgent() {
   renderSizePreview();
   await renderBackgroundPreview();
   await refreshRunning();
-  showToast(`Агент «${victim.name}» удалён`);
+  showToast(t("toast.agent_deleted", { name: victim.name }));
 }
 
 function renderAgentsList() {
@@ -1596,40 +1725,41 @@ function renderAgentsList() {
     mainEl.className = "agent-row-main";
     const nm = document.createElement("div"); nm.className = "agent-row-name"; nm.textContent = a.name || a.id;
     const sub = document.createElement("small");
-    sub.textContent = `${isRunning(a.id) ? "запущен" : "остановлен"} · эмоций: ${(a.emotions || []).length} · создан ${formatDateTime(a.created_at)}`;
+    sub.textContent = `${isRunning(a.id) ? t("agents.running") : t("agents.stopped")} · ${t("agents.emotions_count", { n: (a.emotions || []).length })} · ${t("agents.created", { dt: formatDateTime(a.created_at) })}`;
+    if (a.tool_root) appendFolderBadge(sub, a.tool_root);
     mainEl.append(nm, sub);
     const acts = document.createElement("div");
     acts.className = "agent-row-actions";
-    const editBtn = mkBtn("Редактировать", "mini ghost", () => { editingAgentId = a.id; applyConfigToUi(config); loadAllImages().then(renderSizePreview); renderBackgroundPreview(); switchTab("editor"); });
-    const launchBtn = mkBtn(isRunning(a.id) ? "Перезапустить" : "Запустить", "mini primary", async () => { await launchAgent(a.id, "continue"); });
-    const stopBtn = mkBtn("Остановить", "mini danger-icon", async () => {
+    const editBtn = mkBtn(t("agents.edit"), "mini ghost", () => { editingAgentId = a.id; applyConfigToUi(config); loadAllImages().then(renderSizePreview); renderBackgroundPreview(); switchTab("editor"); });
+    const launchBtn = mkBtn(isRunning(a.id) ? t("agents.restart") : t("agents.launch"), "mini primary", async () => { await launchAgent(a.id, "continue"); });
+    const stopBtn = mkBtn(t("agents.stop"), "mini danger-icon", async () => {
       try { await invoke("stop_agent", { agentId: a.id }); } catch (e) { showToast(String(e), true); }
       await refreshRunning();
     });
     stopBtn.disabled = !isRunning(a.id);
-    const chatBtn = mkBtn("Чат", "mini", async () => { try { await invoke("show_chat", { instanceId: a.id }); } catch {} });
+    const chatBtn = mkBtn(t("agents.chat"), "mini", async () => { try { await invoke("show_chat", { instanceId: a.id }); } catch {} });
     acts.append(editBtn, launchBtn, stopBtn, chatBtn);
     row.append(dot, mainEl, acts);
     hostEl.appendChild(row);
   }
-  if (UI.agentsCount) UI.agentsCount.textContent = `Агентов: ${agents.length}`;
+  if (UI.agentsCount) UI.agentsCount.textContent = t("agents.count", { n: agents.length });
 }
 
 function renderRunningList() {
   const el = UI.runningList;
   if (!el) return;
   el.innerHTML = "";
-  if (!runningInstances.length) { el.innerHTML = `<span class="muted">Никто не запущен</span>`; return; }
+  if (!runningInstances.length) { el.innerHTML = `<span class="muted">${escapeHtml(t("launch.none_running"))}</span>`; return; }
   for (const id of runningInstances) {
     const a = agentById(id);
     const row = document.createElement("div");
     row.className = "running-row";
     const mainEl = document.createElement("div"); mainEl.className = "agent-row-main";
     const nm = document.createElement("div"); nm.className = "agent-row-name"; nm.textContent = a?.name || id;
-    const sub = document.createElement("small"); sub.textContent = `Идентификатор: ${id}`;
+    const sub = document.createElement("small"); sub.textContent = `ID: ${id}`;
     mainEl.append(nm, sub);
-    const stopBtn = mkBtn("Остановить", "mini danger-icon", async () => { try { await invoke("stop_agent", { agentId: id }); } catch {} await refreshRunning(); });
-    const chatBtn = mkBtn("Открыть чат", "mini", async () => { try { await invoke("show_chat", { instanceId: id }); } catch {} });
+    const stopBtn = mkBtn(t("agents.stop"), "mini danger-icon", async () => { try { await invoke("stop_agent", { agentId: id }); } catch {} await refreshRunning(); });
+    const chatBtn = mkBtn(t("agents.open_chat"), "mini", async () => { try { await invoke("show_chat", { instanceId: id }); } catch {} });
     row.append(mainEl, chatBtn, stopBtn);
     el.appendChild(row);
   }
@@ -1642,6 +1772,18 @@ function mkBtn(label, cls, onClick) {
   return b;
 }
 
+const FOLDER_ICON_SVG = `<svg class="inline-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/></svg>`;
+
+function appendFolderBadge(container, dir) {
+  if (!dir) return;
+  const sep = document.createTextNode(" · ");
+  const badge = document.createElement("span");
+  badge.className = "inline-folder-tag";
+  badge.innerHTML = FOLDER_ICON_SVG;
+  badge.append(document.createTextNode(formatWorkingDirShort(dir)));
+  container.append(sep, badge);
+}
+
 async function launchAgent(agentId, mode) {
   await saveConfig(true);
   const id = agentId || UI.launchAgentSelect?.value || editingAgentId;
@@ -1651,8 +1793,8 @@ async function launchAgent(agentId, mode) {
     }
     await invoke("launch_agent", { agentId: id });
     await refreshRunning();
-    showToast(`Агент «${agentById(id)?.name || id}» запущен`);
-  } catch (e) { showToast(`Не удалось запустить: ${e}`, true); }
+    showToast(t("toast.agent_launched", { name: agentById(id)?.name || id }));
+  } catch (e) { showToast(t("toast.launch_error", { err: e }), true); }
 }
 
 async function loadDialogs() {
@@ -1675,28 +1817,28 @@ function renderDialogs() {
   const hostEl = UI.dialogsList;
   if (!hostEl) return;
   hostEl.innerHTML = "";
-  if (!list.length) { hostEl.innerHTML = `<div class="muted">Диалогов пока нет.</div>`; return; }
+  if (!list.length) { hostEl.innerHTML = `<div class="muted">${escapeHtml(t("dialogs.empty"))}</div>`; return; }
   for (const chat of list) {
     const agent = agentById(chat.agentId || "main");
     const row = document.createElement("div");
     row.className = "dialog-row";
     const mainEl = document.createElement("div"); mainEl.className = "dialog-row-main";
-    const t = document.createElement("div"); t.className = "dialog-row-title"; t.textContent = chat.title || "Новый диалог";
+    const tEl = document.createElement("div"); tEl.className = "dialog-row-title"; tEl.textContent = chat.title || t("chat.new_dialog");
     const sub = document.createElement("small");
     const cnt = Array.isArray(chat.messages) ? chat.messages.length : 0;
-    sub.textContent = `${agent?.name || chat.agentId || "main"} · ${cnt} сообщ. · ${formatTokens(chat.inputTokens || 0)} / ${formatTokens(chat.outputTokens || 0)} · ${formatCost(chat.cost || 0)} · ${formatDateTime(chat.updated_at)}`;
-    mainEl.append(t, sub);
+    sub.textContent = `${agent?.name || chat.agentId || "main"} · ${t("dialogs.msgs_short", { n: cnt })} · ${formatTokens(chat.inputTokens || 0)} / ${formatTokens(chat.outputTokens || 0)} · ${formatCost(chat.cost || 0)} · ${formatDateTime(chat.updated_at)}`;
+    if (chat.working_dir) appendFolderBadge(sub, chat.working_dir);
+    mainEl.append(tEl, sub);
     const acts = document.createElement("div"); acts.className = "dialog-row-actions";
-    const openBtn = mkBtn("Открыть", "mini ghost", async () => {
-      // Открываем чат именно этого агента; чат сам подхватит last_chat из конфига после save_chat в нём — здесь просто показываем окно.
+    const openBtn = mkBtn(t("btn.open"), "mini ghost", async () => {
       config.agents = (config.agents || []).map((a) => a.id === (chat.agentId || "main") ? { ...a, last_chat_id: chat.id } : a);
       await invoke("save_config", { config }).catch(() => {});
       await invoke("launch_agent", { agentId: chat.agentId || "main" }).catch(() => {});
       await invoke("show_chat", { instanceId: chat.agentId || "main" }).catch(() => {});
       await refreshRunning();
     });
-    const delBtn = mkBtn("Удалить", "mini danger-icon", async () => {
-      if (!confirm(`Удалить диалог «${chat.title || "Новый диалог"}»?`)) return;
+    const delBtn = mkBtn(t("btn.delete"), "mini danger-icon", async () => {
+      if (!confirm(`${t("btn.delete")} «${chat.title || t("chat.new_dialog")}»?`)) return;
       try { await invoke("delete_chat", { chatId: chat.id }); } catch {}
       await loadDialogs();
     });
@@ -1721,8 +1863,8 @@ function collectAppearance() {
     chat_assistant: val(UI.appearanceChatAssistant, cur.chat_assistant),
     chat_pos: UI.appearanceChatPos?.value || cur.chat_pos,
     thought_pos: UI.appearanceThoughtPos?.value || cur.thought_pos,
-    chat_width: clamp(Number(UI.appearanceChatWidth?.value) || cur.chat_width, 320, 640),
-    chat_height: clamp(Number(UI.appearanceChatHeight?.value) || cur.chat_height, 380, 760),
+    chat_width: clamp(Number(UI.appearanceChatWidth?.value) || cur.chat_width, 320, 960),
+    chat_height: clamp(Number(UI.appearanceChatHeight?.value) || cur.chat_height, 380, 960),
     font_size: clamp(Number(UI.appearanceFontSize?.value) || cur.font_size, 12, 18),
     radius: clamp(Number(UI.appearanceRadius?.value) || cur.radius, 4, 28),
   });
@@ -1744,6 +1886,18 @@ function renderAppearanceUi(a) {
   if (UI.appearanceChatHeight) { UI.appearanceChatHeight.value = a.chat_height; if (UI.appearanceChatHeightValue) UI.appearanceChatHeightValue.textContent = a.chat_height; }
   if (UI.appearanceFontSize) { UI.appearanceFontSize.value = a.font_size; if (UI.appearanceFontSizeValue) UI.appearanceFontSizeValue.textContent = a.font_size; }
   if (UI.appearanceRadius) { UI.appearanceRadius.value = a.radius; if (UI.appearanceRadiusValue) UI.appearanceRadiusValue.textContent = a.radius; }
+  // Живое масштабирование визуализации чата пропорционально заданным размерам (коэффициент 0.55).
+  if (UI.appearancePreview) {
+    const previewScale = 0.55;
+    UI.appearancePreview.style.width = `${Math.round(a.chat_width * previewScale)}px`;
+    UI.appearancePreview.style.height = `${Math.round(a.chat_height * previewScale)}px`;
+  }
+  if (UI.appearancePreviewSize) {
+    UI.appearancePreviewSize.textContent = `${a.chat_width} × ${a.chat_height} px`;
+  }
+  if (UI.appearanceStage) {
+    UI.appearanceStage.dataset.chatPos = a.chat_pos || "top";
+  }
   applyAppearance(a);
 }
 
@@ -1766,7 +1920,7 @@ function bindEvents() {
       try { await invoke("launch_agent", { agentId: a.id }); } catch {}
     }
     await refreshRunning();
-    showToast("Запущены все агенты");
+    showToast(t("toast.all_launched"));
   });
   UI.refreshDialogsBtn?.addEventListener("click", () => loadDialogs());
   UI.dialogsAgentFilter?.addEventListener("change", renderDialogs);
@@ -1783,7 +1937,7 @@ function bindEvents() {
     const agent = agentById(editingAgentId);
     if (!agent || !name) return;
     if (agentNameTaken(name, agent.id)) {
-      showToast(`Агент с именем «${name}» уже существует — выберите другое имя`, true);
+      showToast(t("toast.agent_name_taken", { name }), true);
       UI.editorAgentName.value = agent.name;
       return;
     }
@@ -1791,7 +1945,7 @@ function bindEvents() {
     await saveConfig(true);
     renderAgentSelects();
     renderAgentsList();
-    showToast(`Агент переименован в «${name}»`);
+    showToast(t("toast.agent_renamed", { name }));
   });
   UI.deleteAgentBtn?.addEventListener("click", deleteEditingAgent);
 
@@ -1834,11 +1988,10 @@ function bindEvents() {
   });
 
   UI.baseUrl.addEventListener("input", autoSave);
-  UI.contextLimit.addEventListener("input", autoSave);
+  UI.contextWindow?.addEventListener("input", autoSave);
   UI.inPrice.addEventListener("input", autoSave);
   UI.outPrice.addEventListener("input", autoSave);
   UI.systemPrompt.addEventListener("input", autoSave);
-  UI.grumpyMode.addEventListener("change", autoSave);
 
   UI.modelSelect.addEventListener("change", () => {
     config.api.model = UI.modelSelect.value;
@@ -1906,11 +2059,11 @@ function bindEvents() {
   UI.hitboxAutoBtn?.addEventListener("click", async () => {
     const box = previewState?.autoBox || null;
     await commitHitbox(box, { applyAll: Boolean(UI.hitboxApplyAll?.checked) });
-    showToast(box ? "Автоматически рассчитанный хитбокс сохранён" : "Не удалось определить границы. Приложение рассчитает их при показе агента.");
+    showToast(box ? t("toast.hitbox_auto") : t("toast.hitbox_auto_fallback"));
   });
   UI.hitboxResetBtn?.addEventListener("click", async () => {
     await commitHitbox(null, { applyAll: Boolean(UI.hitboxApplyAll?.checked) });
-    showToast("Обрезка сброшена. Хитбокс определяется автоматически.");
+    showToast(t("toast.hitbox_reset"));
   });
   UI.bgPreviewHost.addEventListener("pointermove", onHitboxPointerMove);
   UI.bgPreviewHost.addEventListener("pointerup", onHitboxPointerUp);
@@ -1965,7 +2118,7 @@ function bindEvents() {
     );
     const index = (sy * width + sx) * 4;
     if (originalPixels.data[index + 3] <= TRANSPARENT_ALPHA) {
-      showToast("Пиксель прозрачный — выберите цвет фона", true);
+      showToast(t("toast.transparent_pixel"), true);
       return;
     }
     const hex = `#${[0, 1, 2]
@@ -1982,14 +2135,81 @@ function bindEvents() {
 
   UI.applyBgBtn.addEventListener("click", applyBackgroundToActiveImage);
 
-  UI.clipboardToggle.addEventListener("change", onClipboardToggle);
-  UI.privacyConfirm.addEventListener("click", confirmPrivacy);
-  UI.privacyCancel.addEventListener("click", () => {
-    UI.clipboardToggle.checked = false;
-    UI.privacyModal.classList.add("hidden");
+  UI.languageSelect?.addEventListener("change", async () => {
+    const nextLang = normalizeLang(UI.languageSelect.value);
+    try {
+      const saved = await invoke("set_language", { language: nextLang });
+      if (config) config.language = saved;
+      applyLanguageUi(saved);
+      renderAgentSelects();
+      renderAgentsList();
+      renderRunningList();
+      renderDialogs();
+      renderEffortControls();
+      renderPermissionsCard();
+      renderAllowlistCard();
+      renderEditorToolRoot();
+      showToast(t("toast.lang_changed"));
+    } catch (error) {
+      showToast(String(error), true);
+    }
+  });
+
+  UI.reasoningEffort?.addEventListener("change", () => {
+    if (config?.api) config.api.reasoning_effort = UI.reasoningEffort.value || "off";
+    autoSave();
+  });
+  UI.supportedEfforts?.addEventListener("change", () => {
+    if (config?.api) {
+      config.api.supported_efforts = parseEffortsInput(UI.supportedEfforts.value);
+      renderEffortControls();
+    }
+    autoSave();
+  });
+  UI.probeEffortsBtn?.addEventListener("click", async () => {
+    if (!config?.api) return;
+    UI.probeEffortsBtn.disabled = true;
+    showToast(t("toast.probing"));
+    try {
+      const found = await invoke("probe_model_efforts", {
+        baseUrl: UI.baseUrl.value.trim() || config.api.base_url,
+        apiKey: UI.apiKey.value.trim() || config.api.api_key || "",
+        model: UI.modelSelect.value || config.api.model,
+        candidates: null,
+      });
+      if (Array.isArray(found) && found.length) {
+        config.api.supported_efforts = found;
+        if (config.api.reasoning_effort !== "off" && !found.includes(config.api.reasoning_effort)) {
+          config.api.reasoning_effort = found[0];
+        }
+        renderEffortControls();
+        await saveConfig(true);
+        showToast(t("toast.probed_ok", { list: found.join(", ") }));
+      } else {
+        showToast(t("toast.probed_none"), true);
+      }
+    } catch (error) {
+      showToast(String(error), true);
+    } finally {
+      UI.probeEffortsBtn.disabled = false;
+    }
   });
 
   UI.toolPermAgent?.addEventListener("change", renderToolPermRows);
+  UI.pickToolRootBtn?.addEventListener("click", () => {
+    const agentId = UI.toolPermAgent?.value || config?.agents?.[0]?.id;
+    if (agentId) pickAgentToolRoot(agentId);
+  });
+  UI.clearToolRootBtn?.addEventListener("click", () => {
+    const agentId = UI.toolPermAgent?.value || config?.agents?.[0]?.id;
+    if (agentId) clearAgentToolRoot(agentId);
+  });
+  UI.editorPickToolRootBtn?.addEventListener("click", () => {
+    if (editingAgentId) pickAgentToolRoot(editingAgentId);
+  });
+  UI.editorClearToolRootBtn?.addEventListener("click", () => {
+    if (editingAgentId) clearAgentToolRoot(editingAgentId);
+  });
   UI.addAllowBtn?.addEventListener("click", () => addAllowlistEntry());
   for (const el of [UI.newAllowExe, UI.newAllowArgs]) {
     el?.addEventListener("keydown", (event) => {
@@ -2006,9 +2226,9 @@ function bindEvents() {
       updateSession(session);
       emitTo("chat-main", "usage-updated", session).catch(() => {});
       for (const id of runningInstances) emitTo(`chat-${id}`, "usage-updated", session).catch(() => {});
-      showToast("Статистика сессии сброшена");
+      showToast(t("toast.session_reset"));
     } catch (error) {
-      showToast(`Ошибка сброса статистики: ${error}`, true);
+      showToast(t("toast.session_reset_error", { err: error }), true);
     }
   });
 }

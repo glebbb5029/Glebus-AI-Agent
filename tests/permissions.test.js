@@ -5,6 +5,7 @@ import {
   TOOLS,
   TOOL_IDS,
   createToolPermissionRow,
+  formatWorkingDirShort,
   hasPartialPermissions,
   normalizeToolPermissions,
   saveToolPermission,
@@ -18,9 +19,10 @@ beforeEach(() => {
 });
 
 describe("нормализация прав", () => {
-  test("девять инструментов, отсутствующее значение → умолчание инструмента", () => {
+  test("десять ключей (external_directory + 9 инструментов), отсутствующее значение → умолчание", () => {
     const perms = normalizeToolPermissions(undefined);
-    expect(Object.keys(perms)).toHaveLength(9);
+    expect(Object.keys(perms)).toHaveLength(10);
+    expect(perms.external_directory).toBe("deny");
     expect(perms.read_file).toBe("allow");
     expect(perms.find_files).toBe("allow");
     expect(perms.search_code).toBe("allow");
@@ -31,21 +33,29 @@ describe("нормализация прав", () => {
   });
 
   test("неизвестное значение → deny, неизвестный инструмент отбрасывается", () => {
-    const perms = normalizeToolPermissions({ read_file: "полный_доступ", create_file: "ask", hacker_tool: "allow" });
+    const perms = normalizeToolPermissions({
+      read_file: "полный_доступ",
+      create_file: "ask",
+      external_directory: "всё_можно",
+      hacker_tool: "allow",
+    });
     expect(perms.read_file).toBe("deny");
     expect(perms.create_file).toBe("ask");
+    expect(perms.external_directory).toBe("deny");
     expect(perms.hacker_tool).toBeUndefined();
   });
 
-  test("наследования чужого allow нет: каждый инструмент нормализуется сам", () => {
+  test("наследования чужого allow нет: каждый инструмент и external_directory нормализуются сами", () => {
     const perms = normalizeToolPermissions({ edit_file: "allow" });
     expect(perms.edit_file).toBe("allow");
+    expect(perms.external_directory).toBe("deny");
     expect(perms.web_fetch).toBe("ask");
     expect(perms.run_command).toBe("ask");
   });
 
-  test("каталог TOOLS содержит ровно девять идентификаторов из спецификации", () => {
+  test("каталог TOOLS содержит external_directory и девять инструментов из спецификации", () => {
     expect(TOOL_IDS).toEqual([
+      "external_directory",
       "read_file",
       "find_files",
       "search_code",
@@ -59,11 +69,19 @@ describe("нормализация прав", () => {
   });
 
   test("подписи значений различают состояния словами, не только цветом", () => {
-    expect(TOOLS.length).toBe(9);
-    const { select } = createToolPermissionRow(TOOLS[0], "allow");
+    expect(TOOLS.length).toBe(10);
+    const { row, select } = createToolPermissionRow(TOOLS[0], "deny");
+    expect(row.classList.contains("is-policy")).toBe(true);
     const labels = [...select.options].map((o) => o.textContent);
     expect(new Set(labels).size).toBe(3);
     expect(labels.every((label) => /(deny|ask|allow)/.test(label))).toBe(true);
+  });
+
+  test("сокращение пути рабочей папки сохраняет последние сегменты", () => {
+    expect(formatWorkingDirShort("")).toBe("");
+    expect(formatWorkingDirShort("C:\\Projects")).toBe("C:\\Projects");
+    expect(formatWorkingDirShort("C:\\Users\\Glebus\\Projects\\App")).toBe("…\\Projects\\App");
+    expect(formatWorkingDirShort("/home/user/projects/app")).toBe("…/projects/app");
   });
 
   test("частичные данные: агент без поля или с неполным набором — частичный", () => {
@@ -81,7 +99,7 @@ describe("сохранение пары «агент × инструмент» (
     window.__TAURI_INTERNALS__ = { invoke: tauriInvoke };
     window.__TAURI__ = { invoke: tauriInvoke };
 
-    const { select } = createToolPermissionRow(TOOLS[3], "ask");
+    const { select } = createToolPermissionRow(TOOLS[4], "ask");
     select.value = "allow";
     const ok = await saveToolPermission(select, { agentId: "main", toolId: "create_file", invoke });
 
@@ -98,11 +116,35 @@ describe("сохранение пары «агент × инструмент» (
     expect(select.disabled).toBe(false);
   });
 
+  test("сохранение external_directory идёт через set_tool_permission", async () => {
+    const tauriInvoke = vi.fn().mockResolvedValue(null);
+    window.__TAURI_INTERNALS__ = { invoke: tauriInvoke };
+    window.__TAURI__ = { invoke: tauriInvoke };
+
+    const { select } = createToolPermissionRow(TOOLS[0], "deny");
+    select.value = "ask";
+    const ok = await saveToolPermission(select, {
+      agentId: "main",
+      toolId: "external_directory",
+      invoke,
+    });
+
+    expect(ok).toBe(true);
+    expect(tauriInvoke.mock.calls[0]?.[0]).toBe("set_tool_permission");
+    expect(tauriInvoke.mock.calls[0]?.[1]).toEqual({
+      agentId: "main",
+      tool: "external_directory",
+      permission: "ask",
+    });
+    expect(select.value).toBe("ask");
+    expect(select.dataset.savedValue).toBe("ask");
+  });
+
   test("ошибка записи: значение откатывается, вызывается onError, выбор снова доступен", async () => {
     const tauriInvoke = vi.fn().mockRejectedValue("диск недоступен");
     window.__TAURI_INTERNALS__ = { invoke: tauriInvoke };
 
-    const { select } = createToolPermissionRow(TOOLS[5], "ask");
+    const { select } = createToolPermissionRow(TOOLS[6], "ask");
     select.value = "allow";
     let reported;
     const ok = await saveToolPermission(select, {
@@ -131,7 +173,7 @@ describe("сохранение пары «агент × инструмент» (
     const tauriInvoke = vi.fn().mockResolvedValue(null);
     window.__TAURI_INTERNALS__ = { invoke: tauriInvoke };
 
-    const { select } = createToolPermissionRow(TOOLS[0], "allow");
+    const { select } = createToolPermissionRow(TOOLS[1], "allow");
     const ok = await saveToolPermission(select, { agentId: "main", toolId: "read_file", invoke });
 
     expect(ok).toBe(true);
@@ -142,7 +184,7 @@ describe("сохранение пары «агент × инструмент» (
     const tauriInvoke = vi.fn().mockRejectedValueOnce("сбой").mockResolvedValueOnce(null);
     window.__TAURI_INTERNALS__ = { invoke: tauriInvoke };
 
-    const { select } = createToolPermissionRow(TOOLS[8], "ask");
+    const { select } = createToolPermissionRow(TOOLS[9], "ask");
     select.value = "deny";
     await saveToolPermission(select, { agentId: "main", toolId: "task_plan", invoke });
     expect(select.value).toBe("ask");

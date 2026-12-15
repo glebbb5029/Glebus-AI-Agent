@@ -1,20 +1,26 @@
-/**
- * Метки вкладок хаба: ключ совпадает с data-tab кнопки в rail и с data-panel
- * секции контента. Порядок вкладок задаёт разметка hub.html — здесь только тексты.
- */
-export const TAB_META = {
-  launch: ["Запуск", "Старт нового агента — с историей или с чистого листа"],
-  agents: ["Агенты", "Управление агентами и их процессами"],
-  dialogs: ["Диалоги", "История переписок и статистика по токенам"],
-  editor: ["Редактор агента", "Внешность, эмоции, характер и подключение API"],
-  appearance: ["Персонализация", "Темы, цвета, размеры и расположение окон"],
-  settings: ["Настройки", "Версия, права инструментов, белый список команд и данные"],
-  support: ["Поддержать проект", "Криптоадреса разработки — копируются одним кликом"],
-};
+import { t } from "./i18n.js";
 
 /**
- * Вкладки, где кнопка «Сохранить» в шапке не нужна: на «Настройках» права и
- * белый список записываются сразу по изменению, на «Поддержать проект»
- * сохранять нечего.
+ * Hub tab metadata: key matches data-tab button in rail and data-panel content section.
+ * Default static export is English; getTabMeta(tab, lang) returns localized [title, subtitle].
+ */
+export const TAB_META = {
+  launch: ["Launch", "Start an agent — continue history or start fresh"],
+  agents: ["Agents", "Manage agents and their running instances"],
+  dialogs: ["Dialogs", "Conversation history and token statistics"],
+  editor: ["Agent Editor", "Appearance, emotions, persona, and API connection"],
+  appearance: ["Personalization", "Themes, colors, window sizes, and layout"],
+  settings: ["Settings", "Language, version, tool permissions, allowlist, and data"],
+  support: ["Support project", ""],
+};
+
+export function getTabMeta(tab, lang) {
+  const titleKey = tab === "editor" ? "tab.editor.title" : `tab.${tab}`;
+  return [t(titleKey, {}, lang), t(`tab.${tab}.sub`, {}, lang)];
+}
+
+/**
+ * Tabs where the header Save button is hidden: Settings saves immediately on change,
+ * Support has nothing to save.
  */
 export const HIDE_SAVE_TABS = Object.freeze(new Set(["settings", "support"]));

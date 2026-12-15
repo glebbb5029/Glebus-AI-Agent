@@ -261,6 +261,7 @@ fn provider(url: &str) -> ProviderConfig {
         api_key: "test-key".to_string(),
         model: "test-model".to_string(),
         timeout: Duration::from_secs(10),
+        reasoning_effort: None,
     }
 }
 
@@ -383,6 +384,7 @@ fn provider_timeout_is_error() {
         api_key: "test-key".to_string(),
         model: "test-model".to_string(),
         timeout: Duration::from_millis(300),
+        reasoning_effort: None,
     };
     let error = tauri::async_runtime::block_on(run_with_tools(
         &provider,

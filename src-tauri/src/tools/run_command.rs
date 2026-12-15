@@ -267,9 +267,110 @@ struct Prepared {
     cwd: PathBuf,
 }
 
+/// Проверяет, выглядит ли аргумент команды как явный внешний путь (абсолютный, UNC
+/// или с переходом `..` по компонентам пути — git-диапазон `a..b` сюда не попадает).
+fn looks_like_escape_arg(arg: &str) -> bool {
+    let trimmed = arg.trim();
+    if trimmed.is_empty() || trimmed.contains("://") {
+        return false;
+    }
+    if trimmed.starts_with("\\\\") || super::fs_boundary::is_absolute_path_str(trimmed) {
+        return true;
+    }
+    Path::new(trimmed)
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+}
+
+/// Определяет область действия запуска команды (`InsideRoot` или `External`)
+/// по `cwd` и аргументам до показа диалога согласия.
+pub fn inspect_command_scope(
+    entries: &[AllowlistEntry],
+    tool_root: Option<&Path>,
+    protected: &super::fs_boundary::ProtectedDirs,
+    args: &Value,
+) -> Result<super::fs_boundary::PathScope, String> {
+    let exe = args
+        .get("exe")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "не указан exe".to_string())?
+        .trim()
+        .to_string();
+    let argv: Vec<String> = args
+        .get("args")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    if argv.len() > MAX_ARGS {
+        return Err("слишком много аргументов".to_string());
+    }
+    is_allowed(entries, &exe, &argv)?;
+
+    let cwd_arg = args.get("cwd").and_then(Value::as_str).unwrap_or("").trim();
+    let cwd_scope = if cwd_arg.is_empty() {
+        let root = tool_root.ok_or_else(|| {
+            "root_not_configured: рабочая папка не выбрана — выберите её в чате или настройках"
+                .to_string()
+        })?;
+        let canon = root
+            .canonicalize()
+            .map_err(|e| format!("рабочая папка недоступна: {e}"))?;
+        if !canon.is_dir() {
+            return Err("рабочая папка не является каталогом".to_string());
+        }
+        let clean = super::fs_boundary::strip_verbatim_prefix(&canon);
+        if super::fs_boundary::is_protected_path(&clean, protected) {
+            return Err("каталог данных и каталог установки вне доступа".to_string());
+        }
+        super::fs_boundary::PathScope::InsideRoot(clean)
+    } else {
+        super::fs_boundary::classify_target(tool_root, cwd_arg, true, protected)?
+    };
+
+    // Если cwd уже внешний — достаточно зафиксировать внешний доступ.
+    if matches!(cwd_scope, super::fs_boundary::PathScope::External(_)) {
+        return Ok(cwd_scope);
+    }
+
+    let super::fs_boundary::PathScope::InsideRoot(ref cwd_dir) = cwd_scope else {
+        return Ok(cwd_scope);
+    };
+
+    // Проверяем явные путевые аргументы: абсолютные пути вне корня или `..` наружу
+    // требуют `external_directory` даже при cwd внутри рабочей папки.
+    for arg in &argv {
+        if !looks_like_escape_arg(arg) {
+            continue;
+        }
+        let arg_scope =
+            super::fs_boundary::classify_target(Some(cwd_dir.as_path()), arg, true, protected)?;
+        if let super::fs_boundary::PathScope::External(ext_path) = arg_scope {
+            // Если cwd — подпапка tool_root, аргумент мог остаться внутри tool_root.
+            if let Some(root) = tool_root {
+                if let Ok(canon_root) = root.canonicalize() {
+                    if super::fs_boundary::path_starts_with(&ext_path, &canon_root) {
+                        continue;
+                    }
+                }
+            }
+            return Ok(super::fs_boundary::PathScope::External(ext_path));
+        }
+    }
+
+    Ok(cwd_scope)
+}
+
 fn prepare(
     entries: &[AllowlistEntry],
     tool_root: Option<&Path>,
+    allow_external: bool,
+    protected: &super::fs_boundary::ProtectedDirs,
     args: &Value,
 ) -> Result<Prepared, String> {
     let exe = args
@@ -294,16 +395,29 @@ fn prepare(
     }
     is_allowed(entries, &exe, &argv)?;
 
-    // cwd — только внутри корня агента; без корня команды не запускаются.
-    let root =
-        tool_root.ok_or_else(|| "root_not_configured: рабочий каталог не выбран".to_string())?;
-    let cwd_arg = args.get("cwd").and_then(Value::as_str).unwrap_or("");
-    let cwd: PathBuf = if cwd_arg.trim().is_empty() {
-        root.to_path_buf()
+    let cwd_arg = args.get("cwd").and_then(Value::as_str).unwrap_or("").trim();
+    let cwd: PathBuf = if cwd_arg.is_empty() {
+        let root = tool_root
+            .ok_or_else(|| "root_not_configured: рабочий каталог не выбран".to_string())?;
+        let canonical = root
+            .canonicalize()
+            .map_err(|e| format!("рабочая папка недоступна: {e}"))?;
+        if !canonical.is_dir() {
+            return Err("рабочая папка не является каталогом".to_string());
+        }
+        if super::fs_boundary::is_protected_path(&canonical, protected) {
+            return Err("каталог данных и каталог установки вне доступа".to_string());
+        }
+        canonical
     } else {
-        let boundary =
-            super::fs_boundary::FsBoundary::new(root, super::fs_boundary::ProtectedDirs::default());
-        let canonical = boundary.validate(cwd_arg.trim(), false)?;
+        let canonical = super::fs_boundary::validate_target(
+            tool_root,
+            cwd_arg,
+            false,
+            true,
+            allow_external,
+            protected,
+        )?;
         if !canonical.is_dir() {
             return Err("cwd не является каталогом".to_string());
         }
@@ -335,15 +449,33 @@ fn prepare(
     })
 }
 
-/// Исполнение команды из белого списка. `cancelled` — флаг отмены конвейера:
-/// установка флага завершает группу процессов и возвращает результат-отмену.
+/// Исполнение команды из белого списка с границами по умолчанию (только внутри корня).
 pub fn run(
     entries: &[AllowlistEntry],
     tool_root: Option<&Path>,
     cancelled: &AtomicBool,
     args: &Value,
 ) -> Result<Value, String> {
-    let mut prepared = prepare(entries, tool_root, args)?;
+    run_with_policy(
+        entries,
+        tool_root,
+        false,
+        &super::fs_boundary::ProtectedDirs::default(),
+        cancelled,
+        args,
+    )
+}
+
+/// Исполнение команды из белого списка с учётом `external_directory` и защищённых папок.
+pub fn run_with_policy(
+    entries: &[AllowlistEntry],
+    tool_root: Option<&Path>,
+    allow_external: bool,
+    protected: &super::fs_boundary::ProtectedDirs,
+    cancelled: &AtomicBool,
+    args: &Value,
+) -> Result<Value, String> {
+    let mut prepared = prepare(entries, tool_root, allow_external, protected, args)?;
     let job = job::JobHandle::new()?;
     let mut child = prepared
         .command

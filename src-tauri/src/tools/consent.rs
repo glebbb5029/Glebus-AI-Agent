@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-/// Что показывается человеку в диалоге согласия.
+/// Что показывается человеку в карточке согласия (прямо в чате).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ConsentRequest {
     pub agent_id: String,
@@ -19,6 +19,13 @@ pub struct ConsentRequest {
     pub target: String,
     /// Кому уходят данные при исполнении.
     pub data_recipient: String,
+    /// Затрагивает ли вызов путь за пределами рабочей папки.
+    pub is_external: bool,
+    /// Текущая рабочая папка (если задана) для отображения в карточке.
+    pub working_dir: Option<String>,
+    /// Ключи прав (`tool` и/или `"external_directory"`), которые переведутся в `allow`
+    /// при нажатии «Allow always». Определяется строго на стороне Rust.
+    pub always_keys: Vec<String>,
     /// Отпечаток неизменяемых аргументов вызова.
     pub fingerprint: u64,
 }

@@ -154,8 +154,8 @@ export function normalizeAppearance(raw) {
     text: color(src.text, base.text),
     chat_pos: side(src.chat_pos),
     thought_pos: side(src.thought_pos),
-    chat_width: clamp(Number(src.chat_width) || 404, 320, 640),
-    chat_height: clamp(Number(src.chat_height) || 516, 380, 760),
+    chat_width: clamp(Number(src.chat_width) || 404, 320, 960),
+    chat_height: clamp(Number(src.chat_height) || 516, 380, 960),
     font_size: clamp(Number(src.font_size) || 14, 12, 18),
     radius: clamp(Number(src.radius) || 16, 4, 28),
   };
@@ -245,19 +245,6 @@ export function formatCost(value) {
   if (n === 0) return "$0.0000";
   if (n < 0.0001) return "<$0.0001";
   return `$${n.toFixed(4)}`;
-}
-
-/**
- * Локальный фильтр безопасности для текста из буфера обмена.
- * Длинные строки без пробелов считаются секретами и игнорируются.
- */
-export function isSafeClipboardText(text) {
-  if (!text || typeof text !== "string") return false;
-  const stripped = text.trim();
-  if (stripped.length <= 15) return false;
-  const hasWhitespace = /\s/.test(stripped);
-  if (stripped.length > 20 && !hasWhitespace) return false;
-  return true;
 }
 
 export function mimeToExt(mime) {

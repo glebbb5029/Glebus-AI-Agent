@@ -41,22 +41,30 @@ describe("навигация хаба", () => {
     expect(new Set(tabs)).toEqual(new Set(Object.keys(TAB_META)));
   });
 
-  test("вкладке «Поддержать проект» соответствуют кнопка, панель и запись TAB_META", () => {
+  test("вкладке «Support project» соответствуют кнопка, панель и запись TAB_META", () => {
     const button = doc.querySelector('.rail-btn[data-tab="support"]');
     expect(button).not.toBeNull();
-    expect(button.textContent.trim()).toBe("Поддержать проект");
+    expect(button.textContent.trim()).toBe("Support project");
     const panel = doc.querySelector('[data-panel="support"]');
     expect(panel).not.toBeNull();
-    expect(TAB_META.support[0]).toBe("Поддержать проект");
+    expect(TAB_META.support[0]).toBe("Support project");
+    expect(TAB_META.support[1]).toBe("");
+    expect(doc.querySelector("#grumpyMode")).toBeNull();
+    expect(doc.querySelector("#contextWindow")).not.toBeNull();
+    expect(doc.querySelector("#contextLimit")).toBeNull();
   });
 
-  test("панель настроек содержит карточки прав и белого списка", () => {
+  test("панель настроек содержит язык, права и белый список, а хвосты буфера обмена удалены", () => {
     const panel = doc.querySelector('[data-panel="settings"]');
+    expect(panel.querySelector("#languageSelect")).not.toBeNull();
     expect(panel.querySelector("#toolPermAgent")).not.toBeNull();
     expect(panel.querySelector("#toolPermRows")).not.toBeNull();
     expect(panel.querySelector("#allowlistRows")).not.toBeNull();
     expect(panel.querySelector("#newAllowExe")).not.toBeNull();
     expect(panel.querySelector("#addAllowBtn")).not.toBeNull();
+    expect(doc.querySelector("#privacyCard")).toBeNull();
+    expect(doc.querySelector("#privacyModal")).toBeNull();
+    expect(doc.querySelector("#clipboardToggle")).toBeNull();
   });
 
   test("кнопка «Сохранить» скрыта на настройках и поддержке, видима на остальных вкладках", () => {

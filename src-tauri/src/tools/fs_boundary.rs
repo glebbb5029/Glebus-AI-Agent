@@ -1,22 +1,32 @@
-//! Границы файловых инструментов: всё исполнение — внутри корня, выбранного
-//! человеком для агента.
+//! Границы файловых инструментов: всё исполнение — внутри рабочей папки, выбранной
+//! человеком для диалога или агента; выход за пределы возможен только при явном
+//! разрешении `external_directory` и с сохранением жёстких инвариантов.
 //!
-//! Отклоняются (спецификация «Границы даже при allow»):
-//! - выход из корня, в том числе через `..` и уже существующие ссылки;
+//! Отклоняются всегда (спецификация «Границы даже при allow»):
 //! - UNC-пути, пространства устройств (`\\.\`, `\\?\`), ADS (двоеточие вне диска);
 //! - reparse-компоненты (junction/симлинк) и жёсткие ссылки;
 //! - зарезервированные имена устройств Windows;
-//! - секреты и личные данные по имени файла, каталог данных и каталог установки.
+//! - секреты и личные данные по имени файла/каталога, каталог данных и каталог установки.
 
 use std::path::{Component, Path, PathBuf};
 
-/// Каталоги, которые недоступны инструментам всегда, даже если попали в корень.
+/// Каталоги, которые недоступны инструментам всегда, даже если попали в корень
+/// или разрешён `external_directory`.
 #[derive(Debug, Clone, Default)]
 pub struct ProtectedDirs {
     /// Каталог данных приложения (…\Data).
     pub data_dir: Option<PathBuf>,
     /// Каталог установки (C:\Glebus\AI-Agent).
     pub install_dir: Option<PathBuf>,
+}
+
+/// Область действия цели относительно выбранной рабочей директории.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PathScope {
+    /// Цель лежит внутри выбранной рабочей директории.
+    InsideRoot(PathBuf),
+    /// Цель лежит за пределами рабочей директории (требуется проверка `external_directory`).
+    External(PathBuf),
 }
 
 pub struct FsBoundary {
@@ -33,9 +43,91 @@ impl FsBoundary {
     }
 }
 
+/// Снимает Windows verbatim-префикс `\\?\` (который добавляет `std::fs::canonicalize`),
+/// чтобы пути `C:\proj\a.txt` и `\\?\C:\proj\a.txt` сравнивались и отображались одинаково.
+pub fn strip_verbatim_prefix(path: &Path) -> PathBuf {
+    let raw = path.to_string_lossy();
+    if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        let bytes = rest.as_bytes();
+        if bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && matches!(bytes[2], b'\\' | b'/')
+        {
+            return PathBuf::from(rest);
+        }
+    }
+    path.to_path_buf()
+}
+
+/// Сравнение одного компонента пути (на Windows — без учёта регистра).
+fn component_eq(a: &Component<'_>, b: &Component<'_>) -> bool {
+    #[cfg(windows)]
+    {
+        match (a, b) {
+            (Component::Normal(x), Component::Normal(y)) => {
+                x.to_string_lossy().eq_ignore_ascii_case(&y.to_string_lossy())
+            }
+            (Component::Prefix(x), Component::Prefix(y)) => x
+                .as_os_str()
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&y.as_os_str().to_string_lossy()),
+            _ => a == b,
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        a == b
+    }
+}
+
+/// Проверяет, находится ли `child` внутри `parent` (или совпадает с ним),
+/// с нормализацией `\\?\` и учётом регистра Windows.
+pub(crate) fn path_starts_with(child: &Path, parent: &Path) -> bool {
+    let clean_child = strip_verbatim_prefix(child);
+    let clean_parent = strip_verbatim_prefix(parent);
+    let mut child_it = clean_child.components();
+    for p_comp in clean_parent.components() {
+        let Some(c_comp) = child_it.next() else {
+            return false;
+        };
+        if !component_eq(&c_comp, &p_comp) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Равенство двух путей после снятия `\\?\` (на Windows без учёта регистра).
+pub(crate) fn paths_equal(a: &Path, b: &Path) -> bool {
+    let clean_a = strip_verbatim_prefix(a);
+    let clean_b = strip_verbatim_prefix(b);
+    let comps_a: Vec<Component<'_>> = clean_a.components().collect();
+    let comps_b: Vec<Component<'_>> = clean_b.components().collect();
+    comps_a.len() == comps_b.len()
+        && comps_a
+            .iter()
+            .zip(comps_b.iter())
+            .all(|(x, y)| component_eq(x, y))
+}
+
+/// Возвращает относительный хвост `path` относительно `base`, если `path` внутри `base`.
+pub(crate) fn strip_path_prefix(path: &Path, base: &Path) -> Option<PathBuf> {
+    let clean_path = strip_verbatim_prefix(path);
+    let clean_base = strip_verbatim_prefix(base);
+    let mut path_it = clean_path.components();
+    for b_comp in clean_base.components() {
+        let p_comp = path_it.next()?;
+        if !component_eq(&p_comp, &b_comp) {
+            return None;
+        }
+    }
+    Some(path_it.collect())
+}
+
 /// Проверка «сырой» строки пути до обращения к файловой системе:
 /// UNC, устройства, ADS, управляющие символы.
-fn reject_windows_shape(raw: &str) -> Result<(), String> {
+pub(crate) fn reject_windows_shape(raw: &str) -> Result<(), String> {
     if raw.chars().any(|c| (c as u32) < 0x20) {
         return Err("путь содержит управляющие символы".to_string());
     }
@@ -71,8 +163,20 @@ fn is_reserved_device_name(name: &str) -> bool {
             && upper[3..].chars().all(|c| c.is_ascii_digit()))
 }
 
+fn has_reserved_device_component(path: &Path) -> Option<String> {
+    for comp in path.components() {
+        if let Component::Normal(name) = comp {
+            let s = name.to_string_lossy();
+            if is_reserved_device_name(&s) {
+                return Some(s.to_string());
+            }
+        }
+    }
+    None
+}
+
 /// Консервативный список имён-секретов; расширяется без изменения логики.
-fn is_secret_like_name(name: &str) -> bool {
+pub(crate) fn is_secret_like_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     let extension = Path::new(&lower)
         .extension()
@@ -105,6 +209,50 @@ fn is_secret_like_name(name: &str) -> bool {
     lower.contains("credential") || lower.contains("wallet") || lower.starts_with("token_")
 }
 
+/// Проверяет все компоненты пути на имена-секреты (например, `.ssh/config` или `sub/.env`).
+pub(crate) fn is_secret_like_path(path: &Path) -> bool {
+    path.components().any(|comp| {
+        if let Component::Normal(name) = comp {
+            is_secret_like_name(&name.to_string_lossy())
+        } else {
+            false
+        }
+    })
+}
+
+/// Попадает ли путь внутрь защищённых каталогов приложения (`Data`, каталог установки).
+pub(crate) fn is_protected_path(candidate: &Path, protected: &ProtectedDirs) -> bool {
+    let candidate_clean = strip_verbatim_prefix(candidate);
+    let candidate_canon = candidate.canonicalize().ok().map(|p| strip_verbatim_prefix(&p));
+    let protected_dirs = [
+        protected.data_dir.as_deref(),
+        protected.install_dir.as_deref(),
+    ];
+    for dir in protected_dirs.into_iter().flatten() {
+        let dir_clean = strip_verbatim_prefix(dir);
+        if path_starts_with(&candidate_clean, &dir_clean) {
+            return true;
+        }
+        if let Some(ref c) = candidate_canon {
+            if path_starts_with(c, &dir_clean) {
+                return true;
+            }
+        }
+        if let Ok(dir_canon) = dir.canonicalize() {
+            let dir_canon = strip_verbatim_prefix(&dir_canon);
+            if path_starts_with(&candidate_clean, &dir_canon) {
+                return true;
+            }
+            if let Some(ref c) = candidate_canon {
+                if path_starts_with(c, &dir_canon) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 /// Reparse-признак (junction/симлинк) на обеих платформах.
 fn is_reparse(meta: &std::fs::Metadata) -> bool {
     #[cfg(unix)]
@@ -114,7 +262,7 @@ fn is_reparse(meta: &std::fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
-        (meta.file_attributes() & 0x0400_0000) != 0 // FILE_ATTRIBUTE_REPARSE_POINT
+        (meta.file_attributes() & 0x0400) != 0 // FILE_ATTRIBUTE_REPARSE_POINT (0x400)
     }
 }
 
@@ -165,37 +313,374 @@ fn hard_link_count_via_handle(path: &Path) -> Result<u64, String> {
 }
 
 fn inside(parent: &Path, child: &Path) -> bool {
-    child.starts_with(parent)
+    path_starts_with(child, parent)
 }
 
-/// Относительный путь цели от корня. Абсолютные пути принимаются только
-/// в форме «корень + остаток»; иначе — сразу отказ без обращения к диску.
-fn relative_target(root: &Path, raw: &str) -> Result<PathBuf, String> {
+/// Проверяет, выглядит ли строка как абсолютный путь (в том числе Windows `C:\...` на любой ОС).
+pub(crate) fn is_absolute_path_str(raw: &str) -> bool {
+    if Path::new(raw).is_absolute() {
+        return true;
+    }
+    let bytes = raw.as_bytes();
+    bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/')
+}
+
+/// Лексическая нормализация пути (`raw`) относительно `base` без обращения к диску:
+/// разворачивает `.` и `..`; попытка подняться выше корня/диска отклоняется.
+fn normalize_lexical(base: Option<&Path>, raw: &str) -> Result<PathBuf, String> {
     let candidate = Path::new(raw);
-    let mut cleaned: PathBuf = if candidate.is_absolute() {
-        candidate
-            .strip_prefix(root)
-            .map_err(|_| "абсолютная цель вне корня агента".to_string())?
-            .to_path_buf()
-    } else {
-        candidate.to_path_buf()
+    let mut stack: Vec<Component<'_>> = Vec::new();
+    let base_buf: Option<PathBuf> = base.map(strip_verbatim_prefix);
+    if !is_absolute_path_str(raw) {
+        let Some(ref b) = base_buf else {
+            return Err(
+                "root_not_configured: рабочая папка не выбрана — выберите её в чате или настройках"
+                    .to_string(),
+            );
+        };
+        for comp in b.components() {
+            match comp {
+                Component::CurDir => {}
+                other => stack.push(other),
+            }
+        }
+    }
+    for comp in candidate.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => match stack.last() {
+                Some(Component::Normal(_)) => {
+                    stack.pop();
+                }
+                _ => return Err("переход «..» выше корня файловой системы запрещён".to_string()),
+            },
+            other => stack.push(other),
+        }
+    }
+    let mut out = PathBuf::new();
+    for comp in stack {
+        out.push(comp.as_os_str());
+    }
+    if out.as_os_str().is_empty() {
+        return Err("некорректный путь".to_string());
+    }
+    Ok(out)
+}
+
+/// Классификация цели до показа диалога согласия и без проверки существования файла:
+/// определяет `InsideRoot` или `External` и сразу отсекает форму пути, секреты и защищённые папки.
+pub fn classify_target(
+    root: Option<&Path>,
+    raw_target: &str,
+    allow_root_itself: bool,
+    protected: &ProtectedDirs,
+) -> Result<PathScope, String> {
+    let trimmed = raw_target.trim();
+    if trimmed.is_empty() {
+        return Err("путь не указан".to_string());
+    }
+    reject_windows_shape(trimmed)?;
+
+    let clean_root: Option<PathBuf> = match root {
+        Some(r) => {
+            let canon = r
+                .canonicalize()
+                .map_err(|e| format!("рабочая папка недоступна: {e}"))?;
+            if !canon.is_dir() {
+                return Err("рабочая папка не является каталогом".to_string());
+            }
+            Some(strip_verbatim_prefix(&canon))
+        }
+        None => None,
     };
-    if cleaned
+
+    let resolved = normalize_lexical(clean_root.as_deref(), trimmed)?;
+    if let Some(dev) = has_reserved_device_component(&resolved) {
+        return Err(format!("зарезервированное имя устройства запрещено: {dev}"));
+    }
+    if is_secret_like_path(&resolved) {
+        return Err("файл или каталог похож на секрет или личные данные — доступ запрещён".to_string());
+    }
+    if is_protected_path(&resolved, protected) {
+        return Err("каталог данных и каталог установки вне доступа".to_string());
+    }
+
+    if let Some(ref cr) = clean_root {
+        if path_starts_with(&resolved, cr) {
+            let rel = strip_path_prefix(&resolved, cr).unwrap_or_default();
+            if !allow_root_itself && rel.as_os_str().is_empty() {
+                return Err("путь не указывает на файл".to_string());
+            }
+            return Ok(PathScope::InsideRoot(resolved));
+        }
+    }
+    Ok(PathScope::External(resolved))
+}
+
+/// Проверка всех `Normal`-компонентов пути на reparse (junction/симлинк).
+fn check_no_reparse_components(path: &Path) -> Result<(), String> {
+    let mut probe = PathBuf::new();
+    for comp in path.components() {
+        probe.push(comp.as_os_str());
+        if matches!(comp, Component::Normal(_)) {
+            if let Ok(meta) = std::fs::symlink_metadata(&probe) {
+                if is_reparse(&meta) {
+                    return Err(format!(
+                        "компонент пути является ссылкой/junction и запрещён: {}",
+                        path.display()
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Полная проверка пути цели с поддержкой политики `allow_external`.
+/// Даже при `allow_external == true` сохраняются жёсткие границы: форма пути,
+/// секреты, reparse/junction, жёсткие ссылки и защищённые каталоги приложения.
+pub fn validate_target(
+    root: Option<&Path>,
+    raw_target: &str,
+    for_create: bool,
+    allow_root_itself: bool,
+    allow_external: bool,
+    protected: &ProtectedDirs,
+) -> Result<PathBuf, String> {
+    let scope = classify_target(root, raw_target, allow_root_itself, protected)?;
+    match scope {
+        PathScope::InsideRoot(resolved) => {
+            // При запрете выхода из корня дополнительно отклоняем явные `..`
+            // в сыром пути, чтобы не допустить обхода через промежуточные ссылки.
+            if !allow_external
+                && Path::new(raw_target.trim())
+                    .components()
+                    .any(|c| matches!(c, Component::ParentDir))
+            {
+                return Err("переходы «..» запрещены".to_string());
+            }
+            let root_path = root.ok_or_else(|| {
+                "root_not_configured: рабочая папка не выбрана".to_string()
+            })?;
+            let canonical_root = root_path
+                .canonicalize()
+                .map_err(|e| format!("корень агента недоступен: {e}"))?;
+            let clean_root = strip_verbatim_prefix(&canonical_root);
+            let relative = strip_path_prefix(&resolved, &clean_root)
+                .ok_or_else(|| "цель вне рабочей папки агента".to_string())?;
+            if !allow_root_itself && relative.as_os_str().is_empty() {
+                return Err("путь не указывает на файл".to_string());
+            }
+
+            // Каждый существующий компонент от канонического корня — без reparse.
+            let mut probe = canonical_root.clone();
+            for component in relative.components() {
+                probe.push(component);
+                if let Ok(meta) = std::fs::symlink_metadata(&probe) {
+                    if is_reparse(&meta) {
+                        return Err(format!(
+                            "компонент пути является ссылкой/junction и запрещён: {}",
+                            relative.display()
+                        ));
+                    }
+                }
+            }
+
+            let joined = if relative.as_os_str().is_empty() {
+                canonical_root.clone()
+            } else {
+                canonical_root.join(&relative)
+            };
+
+            if for_create {
+                let file_name = relative
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .ok_or_else(|| "некорректное имя файла".to_string())?;
+                let parent = joined
+                    .parent()
+                    .ok_or_else(|| "некорректный путь".to_string())?;
+                let canonical_parent = parent
+                    .canonicalize()
+                    .map_err(|e| format!("родительский каталог недоступен: {e}"))?;
+                if !inside(&canonical_root, &canonical_parent) || !canonical_parent.is_dir() {
+                    return Err("родитель цели вне корня агента".to_string());
+                }
+                if is_protected_path(&canonical_parent, protected) {
+                    return Err("каталог данных и каталог установки вне доступа".to_string());
+                }
+                if std::fs::symlink_metadata(&joined).is_ok() {
+                    return Err("файл уже существует — create_file не перезаписывает".to_string());
+                }
+                return Ok(canonical_parent.join(file_name));
+            }
+
+            let canonical = joined
+                .canonicalize()
+                .map_err(|e| format!("файл недоступен: {e}"))?;
+            if !inside(&canonical_root, &canonical) {
+                return Err("цель вне корня агента".to_string());
+            }
+            if let Ok(meta) = std::fs::symlink_metadata(&canonical) {
+                if is_reparse(&meta) {
+                    return Err("файл является ссылкой/junction — доступ запрещён".to_string());
+                }
+                if meta.is_file() && hard_link_count(&canonical, &meta)? > 1 {
+                    return Err("файл имеет жёсткие ссылки — доступ запрещён".to_string());
+                }
+            }
+            if is_secret_like_path(&canonical) {
+                return Err(
+                    "файл или каталог похож на секрет или личные данные — доступ запрещён"
+                        .to_string(),
+                );
+            }
+            if is_protected_path(&canonical, protected) {
+                return Err("каталог данных и каталог установки вне доступа".to_string());
+            }
+            Ok(canonical)
+        }
+        PathScope::External(resolved) => {
+            if !allow_external {
+                return Err("цель вне рабочей папки агента".to_string());
+            }
+            check_no_reparse_components(&resolved)?;
+            if for_create {
+                let file_name = resolved
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .ok_or_else(|| "некорректное имя файла".to_string())?;
+                let parent = resolved
+                    .parent()
+                    .ok_or_else(|| "некорректный путь".to_string())?;
+                let canonical_parent = parent
+                    .canonicalize()
+                    .map_err(|e| format!("родительский каталог недоступен: {e}"))?;
+                if !canonical_parent.is_dir() {
+                    return Err("родитель цели не является каталогом".to_string());
+                }
+                if !paths_equal(&canonical_parent, parent) {
+                    return Err(
+                        "родительский каталог содержит скрытую ссылку/перенаправление — доступ запрещён"
+                            .to_string(),
+                    );
+                }
+                if is_secret_like_path(&canonical_parent) {
+                    return Err(
+                        "каталог похож на секрет или личные данные — доступ запрещён".to_string(),
+                    );
+                }
+                if is_protected_path(&canonical_parent, protected) {
+                    return Err("каталог данных и каталог установки вне доступа".to_string());
+                }
+                if std::fs::symlink_metadata(&resolved).is_ok() {
+                    return Err("файл уже существует — create_file не перезаписывает".to_string());
+                }
+                return Ok(canonical_parent.join(file_name));
+            }
+
+            let canonical = resolved
+                .canonicalize()
+                .map_err(|e| format!("файл недоступен: {e}"))?;
+            if !paths_equal(&canonical, &resolved) {
+                return Err(
+                    "путь содержит скрытую ссылку/перенаправление — доступ запрещён".to_string(),
+                );
+            }
+            if let Ok(meta) = std::fs::symlink_metadata(&canonical) {
+                if is_reparse(&meta) {
+                    return Err("файл является ссылкой/junction — доступ запрещён".to_string());
+                }
+                if meta.is_file() && hard_link_count(&canonical, &meta)? > 1 {
+                    return Err("файл имеет жёсткие ссылки — доступ запрещён".to_string());
+                }
+            }
+            if is_secret_like_path(&canonical) {
+                return Err(
+                    "файл или каталог похож на секрет или личные данные — доступ запрещён"
+                        .to_string(),
+                );
+            }
+            if is_protected_path(&canonical, protected) {
+                return Err("каталог данных и каталог установки вне доступа".to_string());
+            }
+            Ok(canonical)
+        }
+    }
+}
+
+/// Проверка после эффекта (create/edit) с учётом политики `allow_external`.
+pub fn verify_after_effect_target(
+    root: Option<&Path>,
+    path: &Path,
+    allow_external: bool,
+    protected: &ProtectedDirs,
+) -> Result<(), String> {
+    let canonical = path
+        .canonicalize()
+        .map_err(|e| format!("цель исчезла после записи: {e}"))?;
+    if let Ok(meta) = std::fs::symlink_metadata(&canonical) {
+        if is_reparse(&meta) {
+            return Err("цель после записи является ссылкой — эффект отменяется".to_string());
+        }
+    }
+    if !allow_external {
+        let root_path = root.ok_or_else(|| "рабочая папка не выбрана".to_string())?;
+        let canonical_root = root_path
+            .canonicalize()
+            .map_err(|e| format!("корень агента недоступен: {e}"))?;
+        if !inside(&canonical_root, &canonical) {
+            return Err("цель после записи оказалась вне корня — эффект отменяется".to_string());
+        }
+    }
+    if is_secret_like_path(&canonical) {
+        return Err("цель после записи указывает на секрет — эффект отменяется".to_string());
+    }
+    if is_protected_path(&canonical, protected) {
+        return Err("каталог данных и каталог установки вне доступа".to_string());
+    }
+    Ok(())
+}
+
+/// Проверка папки при выборе рабочей директории пользователем (в Хабе или в чате).
+pub fn validate_working_dir_choice(raw: &str, protected: &ProtectedDirs) -> Result<PathBuf, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("путь к рабочей папке не указан".to_string());
+    }
+    reject_windows_shape(trimmed)?;
+    let candidate = Path::new(trimmed);
+    if !is_absolute_path_str(trimmed) {
+        return Err("путь к рабочей папке должен быть абсолютным".to_string());
+    }
+    if candidate
         .components()
         .any(|c| matches!(c, Component::ParentDir))
     {
-        // Переходы «..» запрещены сразу: записей «через ..» не существует,
-        // а канонизация несуществующего хвоста не смогла бы их отсечь.
-        return Err("переходы «..» запрещены".to_string());
+        return Err("переходы «..» в пути к рабочей папке запрещены".to_string());
     }
-    cleaned = cleaned
-        .components()
-        .filter(|c| !matches!(c, Component::CurDir))
-        .collect();
-    if cleaned.as_os_str().is_empty() {
-        return Err("путь не указывает на файл".to_string());
+    let meta = std::fs::symlink_metadata(candidate)
+        .map_err(|e| format!("выбранная папка недоступна: {e}"))?;
+    if is_reparse(&meta) {
+        return Err("выбранная папка является символьной ссылкой/junction и не допускается".to_string());
     }
-    Ok(cleaned)
+    let canonical = candidate
+        .canonicalize()
+        .map_err(|e| format!("выбранная папка недоступна: {e}"))?;
+    if !canonical.is_dir() {
+        return Err("выбранный путь не является папкой".to_string());
+    }
+    let clean = strip_verbatim_prefix(&canonical);
+    if is_secret_like_path(&clean) {
+        return Err("нельзя выбрать каталог с секретами в качестве рабочей папки".to_string());
+    }
+    if is_protected_path(&clean, protected) {
+        return Err("нельзя выбрать каталог данных или установки приложения".to_string());
+    }
+    Ok(clean)
 }
 
 impl FsBoundary {
@@ -211,111 +696,22 @@ impl FsBoundary {
         Ok(canonical)
     }
 
-    /// Полная проверка пути цели. `for_create` — цель ещё не существует.
-    /// Возвращает канонический путь цели внутри корня либо ошибку отказа.
+    /// Полная проверка пути цели внутри корня. `for_create` — цель ещё не существует.
     pub fn validate(&self, raw_target: &str, for_create: bool) -> Result<PathBuf, String> {
-        let canonical_root = self.canonical_root()?;
-        let trimmed = raw_target.trim();
-        if trimmed.is_empty() {
-            return Err("путь не указан".to_string());
-        }
-        reject_windows_shape(trimmed)?;
-
-        let relative = relative_target(canonical_root.as_path(), trimmed)?;
-
-        let file_name = relative
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("")
-            .to_string();
-        if is_reserved_device_name(&file_name) {
-            return Err(format!(
-                "зарезервированное имя устройства запрещено: {file_name}"
-            ));
-        }
-        if is_secret_like_name(&file_name) {
-            return Err("файл похож на секрет или личные данные — доступ запрещён".to_string());
-        }
-
-        // Каждый существующий компонент от канонического корня — без reparse.
-        let mut probe = canonical_root.clone();
-        for component in relative.components() {
-            probe.push(component);
-            if let Ok(meta) = std::fs::symlink_metadata(&probe) {
-                if is_reparse(&meta) {
-                    return Err(format!(
-                        "компонент пути является ссылкой/junction и запрещён: {}",
-                        relative.display()
-                    ));
-                }
-            }
-        }
-
-        let joined = canonical_root.join(&relative);
-        if for_create {
-            let parent = joined
-                .parent()
-                .ok_or_else(|| "некорректный путь".to_string())?
-                .to_path_buf();
-            let canonical_parent = parent
-                .canonicalize()
-                .map_err(|e| format!("родительский каталог недоступен: {e}"))?;
-            if !inside(&canonical_root, &canonical_parent) || !canonical_parent.is_dir() {
-                return Err("родитель цели вне корня агента".to_string());
-            }
-            // Цель создавать нельзя, если она уже есть — в том числе ссылкой.
-            if std::fs::symlink_metadata(&joined).is_ok() {
-                return Err("файл уже существует — create_file не перезаписывает".to_string());
-            }
-            return Ok(canonical_parent.join(&file_name));
-        }
-
-        let canonical = joined
-            .canonicalize()
-            .map_err(|e| format!("файл недоступен: {e}"))?;
-        if !inside(&canonical_root, &canonical) {
-            return Err("цель вне корня агента".to_string());
-        }
-        if let Ok(meta) = std::fs::symlink_metadata(&canonical) {
-            if is_reparse(&meta) {
-                return Err("файл является ссылкой/junction — доступ запрещён".to_string());
-            }
-            if hard_link_count(&canonical, &meta)? > 1 {
-                return Err("файл имеет жёсткие ссылки — доступ запрещён".to_string());
-            }
-        }
-        self.reject_protected(&canonical)?;
-        Ok(canonical)
+        validate_target(
+            Some(&self.root),
+            raw_target,
+            for_create,
+            false,
+            false,
+            &self.protected,
+        )
     }
 
     /// Проверка после эффекта: цель по-прежнему указывает на путь внутри
     /// корня (защита от подмены родителя между проверкой и записью).
     pub fn verify_after_effect(&self, path: &Path) -> Result<(), String> {
-        let canonical_root = self.canonical_root()?;
-        let canonical = path
-            .canonicalize()
-            .map_err(|e| format!("цель исчезла после записи: {e}"))?;
-        if !inside(&canonical_root, &canonical) {
-            return Err("цель после записи оказалась вне корня — эффект отменяется".to_string());
-        }
-        self.reject_protected(&canonical)
-    }
-
-    fn reject_protected(&self, canonical: &Path) -> Result<(), String> {
-        let protected = [
-            self.protected.data_dir.as_deref(),
-            self.protected.install_dir.as_deref(),
-        ];
-        for dir in protected
-            .into_iter()
-            .flatten()
-            .filter_map(|dir| Path::canonicalize(dir).ok())
-        {
-            if inside(&dir, canonical) {
-                return Err("каталог данных и каталог установки вне доступа".to_string());
-            }
-        }
-        Ok(())
+        verify_after_effect_target(Some(&self.root), path, false, &self.protected)
     }
 }
 
@@ -463,7 +859,7 @@ mod tests {
             );
         }
         #[cfg(windows)]
-        let _ = b; // nlink на Windows проверяется вручную в QA
+        let _ = (&root, &second); // nlink на Windows проверяется в hard_link_count_matches_filesystem_state
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&second);
     }
@@ -529,5 +925,134 @@ mod tests {
         let b = boundary(&root);
         assert!(b.validate("missing_dir/new.txt", true).is_err());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn classify_distinguishes_inside_and_external() {
+        let root = temp_root("classify-root");
+        let outside = temp_root("classify-outside");
+        let protected = ProtectedDirs::default();
+        let inside_abs = root.join("sub/a.txt");
+        let outside_abs = outside.join("b.txt");
+
+        assert!(matches!(
+            classify_target(Some(&root), "a.txt", false, &protected),
+            Ok(PathScope::InsideRoot(_))
+        ));
+        assert!(matches!(
+            classify_target(Some(&root), inside_abs.to_str().unwrap(), false, &protected),
+            Ok(PathScope::InsideRoot(_))
+        ));
+        assert!(matches!(
+            classify_target(Some(&root), ".", true, &protected),
+            Ok(PathScope::InsideRoot(_))
+        ));
+        assert!(matches!(
+            classify_target(Some(&root), "../other.txt", false, &protected),
+            Ok(PathScope::External(_))
+        ));
+        assert!(matches!(
+            classify_target(Some(&root), outside_abs.to_str().unwrap(), false, &protected),
+            Ok(PathScope::External(_))
+        ));
+        // Без корня относительный путь требует выбора папки, абсолютный — External.
+        let err = classify_target(None, "rel.txt", false, &protected).unwrap_err();
+        assert!(err.contains("root_not_configured"));
+        assert!(matches!(
+            classify_target(None, outside_abs.to_str().unwrap(), false, &protected),
+            Ok(PathScope::External(_))
+        ));
+
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn external_validation_honours_hard_boundaries() {
+        let root = temp_root("ext-root");
+        let outside = temp_root("ext-outside");
+        let protected_data = temp_root("ext-data");
+        std::fs::write(outside.join("ok.txt"), "hello").unwrap();
+        std::fs::create_dir_all(outside.join(".ssh")).unwrap();
+        std::fs::write(outside.join(".ssh/config"), "Host *").unwrap();
+        std::fs::write(protected_data.join("config.json"), "{}").unwrap();
+        let protected = ProtectedDirs {
+            data_dir: Some(protected_data.clone()),
+            install_dir: None,
+        };
+
+        let ok_path = outside.join("ok.txt");
+        // Без allow_external — отказ; с allow_external — проходит.
+        assert!(validate_target(
+            Some(&root),
+            ok_path.to_str().unwrap(),
+            false,
+            false,
+            false,
+            &protected
+        )
+        .is_err());
+        assert!(validate_target(
+            Some(&root),
+            ok_path.to_str().unwrap(),
+            false,
+            false,
+            true,
+            &protected
+        )
+        .is_ok());
+        // Секреты (включая подкаталоги вроде .ssh/config) и Data запрещены даже с allow_external.
+        assert!(validate_target(
+            Some(&root),
+            outside.join(".ssh/config").to_str().unwrap(),
+            false,
+            false,
+            true,
+            &protected
+        )
+        .is_err());
+        assert!(validate_target(
+            Some(&root),
+            protected_data.join("config.json").to_str().unwrap(),
+            false,
+            false,
+            true,
+            &protected
+        )
+        .is_err());
+
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&outside);
+        let _ = std::fs::remove_dir_all(&protected_data);
+    }
+
+    #[test]
+    fn strip_verbatim_removes_windows_extended_prefix() {
+        assert_eq!(
+            strip_verbatim_prefix(Path::new(r"\\?\C:\Projects\App")),
+            PathBuf::from(r"C:\Projects\App")
+        );
+        assert_eq!(
+            strip_verbatim_prefix(Path::new(r"C:\Projects\App")),
+            PathBuf::from(r"C:\Projects\App")
+        );
+    }
+
+    #[test]
+    fn validate_working_dir_choice_blocks_protected_and_files() {
+        let dir = temp_root("workdir-ok");
+        let file = dir.join("file.txt");
+        std::fs::write(&file, "x").unwrap();
+        let data = temp_root("workdir-data");
+        let protected = ProtectedDirs {
+            data_dir: Some(data.clone()),
+            install_dir: None,
+        };
+        assert!(validate_working_dir_choice(dir.to_str().unwrap(), &protected).is_ok());
+        assert!(validate_working_dir_choice(file.to_str().unwrap(), &protected).is_err());
+        assert!(validate_working_dir_choice(data.to_str().unwrap(), &protected).is_err());
+        assert!(validate_working_dir_choice("relative/path", &protected).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&data);
     }
 }

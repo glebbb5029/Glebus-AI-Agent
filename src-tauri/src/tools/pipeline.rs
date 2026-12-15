@@ -9,7 +9,7 @@
 
 use std::sync::mpsc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
@@ -24,6 +24,9 @@ pub struct ProviderConfig {
     pub api_key: String,
     pub model: String,
     pub timeout: Duration,
+    /// Уровень размышлений (`low`, `medium`, `high`, `xhigh`, или пользовательское значение).
+    /// `None` или `"off"` — параметр `reasoning_effort` не отправляется.
+    pub reasoning_effort: Option<String>,
 }
 
 /// Лимиты цикла инструментов.
@@ -168,17 +171,133 @@ pub fn parse_tool_calls(message: &Value) -> Vec<CallEntry> {
     entries
 }
 
-/// Финальный текст из сообщения ассистента (строка или массив частей).
-fn final_content(message: &Value) -> String {
-    match message.get("content") {
-        Some(Value::String(text)) => text.clone(),
-        Some(Value::Array(parts)) => parts
-            .iter()
-            .filter_map(|part| part.get("text").and_then(Value::as_str))
-            .collect::<Vec<_>>()
-            .join(""),
-        _ => String::new(),
+/// Извлекает `<think>...</think>` блоки из текста, возвращая `(думает, чистый_текст)`.
+fn split_think_tags(raw: &str) -> (Vec<String>, String) {
+    let mut thoughts = Vec::new();
+    let mut clean = String::new();
+    let mut rest = raw;
+    while let Some(start) = rest.find("<think>") {
+        clean.push_str(&rest[..start]);
+        let after_open = &rest[start + "<think>".len()..];
+        if let Some(end) = after_open.find("</think>") {
+            let inside = after_open[..end].trim();
+            if !inside.is_empty() {
+                thoughts.push(inside.to_string());
+            }
+            rest = &after_open[end + "</think>".len()..];
+        } else {
+            // Незакрытый тег оставляем как обычный текст, не теряя ответ модели.
+            clean.push_str(&rest[start..]);
+            rest = "";
+            break;
+        }
     }
+    clean.push_str(rest);
+    (thoughts, clean.trim().to_string())
+}
+
+/// Извлекает размышления модели (ТОЛЬКО если модель реально их вернула) и чистый финальный текст.
+/// Поддерживает: `reasoning_content`, `reasoning`, части массива `content` с типом `thinking`/`reasoning`
+/// и теги `<think>...</think>` внутри текста.
+pub fn extract_thinking_and_content(message: &Value) -> (Option<String>, String) {
+    let mut thoughts: Vec<String> = Vec::new();
+
+    for key in ["reasoning_content", "reasoning"] {
+        match message.get(key) {
+            Some(Value::String(s)) if !s.trim().is_empty() => {
+                thoughts.push(s.trim().to_string());
+            }
+            Some(Value::Object(obj)) => {
+                for sub in ["text", "content", "summary"] {
+                    if let Some(s) = obj.get(sub).and_then(Value::as_str) {
+                        if !s.trim().is_empty() {
+                            thoughts.push(s.trim().to_string());
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let raw_content = match message.get("content") {
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Array(parts)) => {
+            let mut text_parts = Vec::new();
+            for part in parts {
+                let kind = part.get("type").and_then(Value::as_str).unwrap_or("");
+                if matches!(kind, "thinking" | "reasoning") {
+                    if let Some(t) = part
+                        .get("thinking")
+                        .or_else(|| part.get("text"))
+                        .or_else(|| part.get("content"))
+                        .and_then(Value::as_str)
+                    {
+                        if !t.trim().is_empty() {
+                            thoughts.push(t.trim().to_string());
+                        }
+                    }
+                } else if let Some(t) = part.get("text").and_then(Value::as_str) {
+                    text_parts.push(t);
+                }
+            }
+            text_parts.join("")
+        }
+        _ => String::new(),
+    };
+
+    let (tag_thoughts, clean_content) = split_think_tags(&raw_content);
+    thoughts.extend(tag_thoughts);
+    let thinking = if thoughts.is_empty() {
+        None
+    } else {
+        let joined = thoughts.join("\n\n");
+        let capped: String = joined.chars().take(6000).collect();
+        Some(capped)
+    };
+    (thinking, clean_content)
+}
+
+#[cfg(test)]
+fn final_content(message: &Value) -> String {
+    extract_thinking_and_content(message).1
+}
+
+fn normalized_effort(raw: Option<&str>) -> Option<String> {
+    let v = raw?.trim();
+    if v.is_empty() || v.eq_ignore_ascii_case("off") || v.eq_ignore_ascii_case("none") {
+        return None;
+    }
+    Some(v.to_string())
+}
+
+/// Проверка, какие значения `reasoning_effort` принимает провайдер для выбранной модели.
+pub async fn probe_reasoning_efforts(
+    provider: &ProviderConfig,
+    candidates: &[String],
+) -> Vec<String> {
+    let mut supported = Vec::new();
+    let probe_provider = ProviderConfig {
+        timeout: Duration::from_secs(15),
+        reasoning_effort: None,
+        ..provider.clone()
+    };
+    for candidate in candidates {
+        let effort = candidate.trim();
+        if effort.is_empty() {
+            continue;
+        }
+        let body = json!({
+            "model": provider.model,
+            "messages": [{ "role": "user", "content": "ok" }],
+            "max_tokens": 1,
+            "reasoning_effort": effort
+        });
+        if provider_turn(&probe_provider, &body).await.is_ok() {
+            supported.push(effort.to_string());
+        }
+    }
+    supported
 }
 
 /// Сообщение ассистента для истории: исходные tool_calls и content (включая null).
@@ -290,6 +409,7 @@ pub async fn run_with_tools(
     let mut input_tokens: u64 = 0;
     let mut output_tokens: u64 = 0;
     let mut tool_events: Vec<Value> = Vec::new();
+    let mut active_effort = normalized_effort(provider.reasoning_effort.as_deref());
 
     for _step in 0..limits.max_steps {
         if host
@@ -299,29 +419,68 @@ pub async fn run_with_tools(
             return Err("Отменено: выполнение остановлено пользователем".to_string());
         }
 
-        let body = json!({
+        let step_started = Instant::now();
+        let mut body = json!({
             "model": provider.model,
             "messages": messages,
             "tools": registry::tools_payload(),
             "tool_choice": "auto"
         });
+        if let Some(ref effort) = active_effort {
+            body["reasoning_effort"] = json!(effort);
+        }
+
         let response = match provider_turn(provider, &body).await {
             Ok(value) => value,
             Err(error) if error.starts_with("Сервер API вернул ошибку 4") => {
-                // Провайдер не принял запрос со схемами: обычный чат без tools.
-                let plain = json!({ "model": provider.model, "messages": messages });
-                let response = provider_turn(provider, &plain).await?;
-                input_tokens += response["usage"]["prompt_tokens"].as_u64().unwrap_or(0);
-                output_tokens += response["usage"]["completion_tokens"].as_u64().unwrap_or(0);
-                return Ok(TurnOutput {
-                    content: final_content(&response["choices"][0]["message"]),
-                    input_tokens,
-                    output_tokens,
-                    tool_events,
-                });
+                // Если отправлялся `reasoning_effort`, сначала пробуем без него, сохраняя tools.
+                let retry_without_effort = if active_effort.is_some() {
+                    active_effort = None;
+                    let body_no_effort = json!({
+                        "model": provider.model,
+                        "messages": messages,
+                        "tools": registry::tools_payload(),
+                        "tool_choice": "auto"
+                    });
+                    Some(provider_turn(provider, &body_no_effort).await)
+                } else {
+                    None
+                };
+                match retry_without_effort {
+                    Some(Ok(value)) => value,
+                    Some(Err(err2)) if !err2.starts_with("Сервер API вернул ошибку 4") => {
+                        return Err(err2);
+                    }
+                    _ => {
+                        // Провайдер не принял запрос со схемами: обычный чат без tools.
+                        let plain = json!({ "model": provider.model, "messages": messages });
+                        let response = provider_turn(provider, &plain).await?;
+                        input_tokens += response["usage"]["prompt_tokens"].as_u64().unwrap_or(0);
+                        output_tokens +=
+                            response["usage"]["completion_tokens"].as_u64().unwrap_or(0);
+                        let (thinking, content) =
+                            extract_thinking_and_content(&response["choices"][0]["message"]);
+                        if let Some(thought) = thinking {
+                            let ev = json!({
+                                "kind": "thinking",
+                                "text": thought,
+                                "durationMs": step_started.elapsed().as_millis() as u64
+                            });
+                            host.on_activity(&ev);
+                            tool_events.push(ev);
+                        }
+                        return Ok(TurnOutput {
+                            content,
+                            input_tokens,
+                            output_tokens,
+                            tool_events,
+                        });
+                    }
+                }
             }
             Err(error) => return Err(error),
         };
+        let step_ms = step_started.elapsed().as_millis() as u64;
         input_tokens += response["usage"]["prompt_tokens"].as_u64().unwrap_or(0);
         output_tokens += response["usage"]["completion_tokens"].as_u64().unwrap_or(0);
         if input_tokens.saturating_add(output_tokens) > limits.max_total_tokens {
@@ -332,10 +491,21 @@ pub async fn run_with_tools(
         }
 
         let message = response["choices"][0]["message"].clone();
+        let (thinking, clean_text) = extract_thinking_and_content(&message);
+        if let Some(thought) = thinking {
+            let ev = json!({
+                "kind": "thinking",
+                "text": thought,
+                "durationMs": step_ms
+            });
+            host.on_activity(&ev);
+            tool_events.push(ev);
+        }
+
         let entries = parse_tool_calls(&message);
         if entries.is_empty() {
             return Ok(TurnOutput {
-                content: final_content(&message),
+                content: clean_text,
                 input_tokens,
                 output_tokens,
                 tool_events,
@@ -350,11 +520,17 @@ pub async fn run_with_tools(
             // Каждый ID получает своё сообщение role:"tool", в порядке вызовов.
             let (call_id, result_text) = match &entry {
                 CallEntry::Invalid { id, error } => {
-                    tool_events.push(json!({
+                    let ev = json!({
+                        "kind": "tool",
+                        "callId": id,
                         "tool": Value::Null,
+                        "label": "Tool",
                         "status": "invalid",
-                        "error": error
-                    }));
+                        "error": error,
+                        "summary": error
+                    });
+                    host.on_activity(&ev);
+                    tool_events.push(ev);
                     (
                         id.clone(),
                         serde_json::to_string(&json!({ "ok": false, "error": error }))
@@ -366,25 +542,45 @@ pub async fn run_with_tools(
                         .cancel_flag()
                         .load(std::sync::atomic::Ordering::Relaxed);
                     if cancelled {
-                        tool_events.push(json!({
+                        let ev = json!({
+                            "kind": "tool",
+                            "callId": call.id,
                             "tool": call.name,
+                            "label": super::tool_display_label(&call.name),
                             "status": "cancelled",
-                            "target": super::describe_target(&call.name, &call.args)
-                        }));
+                            "target": super::describe_target(&call.name, &call.args),
+                            "summary": "cancelled"
+                        });
+                        host.on_activity(&ev);
+                        tool_events.push(ev);
                         (
                             call.id.clone(),
                             serde_json::to_string(&json!({ "ok": false, "error": "cancelled" }))
                                 .unwrap_or_default(),
                         )
                     } else {
+                        let running_ev = json!({
+                            "kind": "tool",
+                            "callId": call.id,
+                            "tool": call.name,
+                            "label": super::tool_display_label(&call.name),
+                            "status": "running",
+                            "target": super::describe_target(&call.name, &call.args)
+                        });
+                        host.on_activity(&running_ev);
+                        let tool_started = Instant::now();
                         let outcome =
                             execute_call_blocking(&host, agent_id, chat_id, &provider.model, call);
-                        let ok = outcome.get("ok").and_then(Value::as_bool).unwrap_or(false);
-                        tool_events.push(json!({
-                            "tool": call.name,
-                            "status": if ok { "ok" } else { "error" },
-                            "target": super::describe_target(&call.name, &call.args)
-                        }));
+                        let duration_ms = tool_started.elapsed().as_millis() as u64;
+                        let ev = super::build_tool_activity_event(
+                            &call.id,
+                            &call.name,
+                            &call.args,
+                            &outcome,
+                            duration_ms,
+                        );
+                        host.on_activity(&ev);
+                        tool_events.push(ev);
                         (
                             call.id.clone(),
                             cap_result(&outcome, limits.max_result_chars),
@@ -412,13 +608,36 @@ pub async fn run_plain_chat(
     provider: &ProviderConfig,
     payload: Vec<Value>,
 ) -> Result<TurnOutput, String> {
-    let body = json!({ "model": provider.model, "messages": payload });
-    let response = provider_turn(provider, &body).await?;
+    let started = Instant::now();
+    let mut body = json!({ "model": provider.model, "messages": payload });
+    if let Some(effort) = normalized_effort(provider.reasoning_effort.as_deref()) {
+        body["reasoning_effort"] = json!(effort);
+    }
+    let response = match provider_turn(provider, &body).await {
+        Ok(value) => value,
+        Err(error)
+            if error.starts_with("Сервер API вернул ошибку 4")
+                && body.get("reasoning_effort").is_some() =>
+        {
+            let fallback = json!({ "model": provider.model, "messages": payload });
+            provider_turn(provider, &fallback).await?
+        }
+        Err(error) => return Err(error),
+    };
+    let (thinking, content) = extract_thinking_and_content(&response["choices"][0]["message"]);
+    let mut tool_events = Vec::new();
+    if let Some(thought) = thinking {
+        tool_events.push(json!({
+            "kind": "thinking",
+            "text": thought,
+            "durationMs": started.elapsed().as_millis() as u64
+        }));
+    }
     Ok(TurnOutput {
-        content: final_content(&response["choices"][0]["message"]),
+        content,
         input_tokens: response["usage"]["prompt_tokens"].as_u64().unwrap_or(0),
         output_tokens: response["usage"]["completion_tokens"].as_u64().unwrap_or(0),
-        tool_events: Vec::new(),
+        tool_events,
     })
 }
 
@@ -432,6 +651,9 @@ pub fn build_consent_request(agent_id: &str, tool: &str, args: &Value) -> Option
         action: spec.action.to_string(),
         target: super::describe_target(tool, args),
         data_recipient: spec.data_recipient.to_string(),
+        is_external: false,
+        working_dir: None,
+        always_keys: vec![spec.name.to_string()],
         fingerprint: super::consent::consent_fingerprint(agent_id, tool, &args_json),
     })
 }
