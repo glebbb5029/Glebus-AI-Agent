@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Glebus — chat</title>
+    <link rel="stylesheet" href="/src/styles/base.css" />
+    <link rel="stylesheet" href="/src/styles/chat.css" />
+  </head>
+  <body class="chat-body">
+    <!-- Native edge/corner resize handles for borderless window -->
+    <div class="resize-handle n" data-resize="North"></div>
+    <div class="resize-handle s" data-resize="South"></div>
+    <div class="resize-handle e" data-resize="East"></div>
+    <div class="resize-handle w" data-resize="West"></div>
+    <div class="resize-handle nw" data-resize="NorthWest"></div>
+    <div class="resize-handle ne" data-resize="NorthEast"></div>
+    <div class="resize-handle sw" data-resize="SouthWest"></div>
+    <div class="resize-handle se" data-resize="SouthEast"></div>
+
+    <div class="chat-shell">
+      <header class="chat-head" data-tauri-drag-region>
+        <div class="chat-brand">
+          <span class="dot" id="agentDot"></span>
+          <div class="chat-brand-text">
+            <strong id="agentName">Glebus</strong>
+            <div class="chat-meta-pills">
+              <small id="modelPill" title="Click to change model">model</small>
+              <small id="effortPill" class="effort-pill" hidden></small>
+            </div>
+          </div>
+        </div>
+        <div class="chat-head-actions">
+          <span class="chat-stats" id="sessionMini">0 / 0</span>
+          <button class="icon-btn" id="chatsBtn" data-i18n-title="chat.btn.dialogs" title="Dialogs">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h12"/></svg>
+          </button>
+          <button class="icon-btn" id="newChatBtn" data-i18n-title="chat.btn.new" title="New dialog (/new)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+          </button>
+          <button class="icon-btn" id="hubBtn" data-i18n-title="chat.btn.hub" title="Settings (/hub)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M10 2h4l.6 2.7 2.2 1.2 2.6-.8 2 3.5-2 1.9v3l2 1.9-2 3.5-2.6-.8-2.2 1.2L14 22h-4l-.6-2.7-2.2-1.2-2.6.8-2-3.5 2-1.9v-3l-2-1.9 2-3.5 2.6.8 2.2-1.2Z"/></svg>
+          </button>
+          <button class="icon-btn" id="closeChatBtn" data-i18n-title="chat.btn.close" title="Hide (Esc)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+          </button>
+        </div>
+        <div class="chat-title-row">
+          <textarea rows="1" id="chatTitleInput" class="chat-title-input" maxlength="80" spellcheck="false" aria-label="Dialog title" data-i18n-placeholder="chat.new_dialog" placeholder="New dialog"></textarea>
+          <button class="icon-btn mini" id="renameBtn" data-i18n-title="chat.btn.rename" title="Rename dialog">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5Z"/></svg>
+          </button>
+          <button class="icon-btn mini" id="autoTitleBtn" data-i18n-title="chat.btn.auto_title" title="Refresh title from conversation">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+          </button>
+        </div>
+        <div class="chat-workdir-row">
+          <button type="button" class="workdir-btn" id="workDirBtn" title="Choose a working directory">
+            <span class="workdir-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/></svg>
+            </span>
+            <span class="workdir-path" id="workDirPath" data-i18n="chat.workdir.none">No folder selected — choose…</span>
+          </button>
+          <button type="button" class="icon-btn mini" id="clearWorkDirBtn" title="Clear dialog working directory" hidden>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <section class="chats-panel" id="chatsPanel" hidden>
+        <div class="chats-panel-head">
+          <strong data-i18n="chat.dialogs_head">Dialogs of this agent</strong>
+          <button class="icon-btn mini" id="closeChatsBtn" data-i18n-title="chat.btn.close" title="Hide">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+          </button>
+        </div>
+        <div class="chats-list" id="chatsList"></div>
+      </section>
+
+      <main class="messages" id="messages">
+        <div class="empty-state" id="emptyState">
+          <img class="empty-logo" src="/src-tauri/icons/128x128.png" width="60" height="60" alt="" />
+          <p id="emptyText">Hi! I am Glebus. Ask a question, type / for commands, or @ to attach files.</p>
+        </div>
+      </main>
+
+      <div class="autocomplete-popup" id="autocompletePopup" hidden></div>
+
+      <div class="composer-attachments" id="composerAttachments" hidden></div>
+
+      <footer class="composer">
+        <div class="input-wrap">
+          <div class="input-highlight" id="inputHighlight" aria-hidden="true"></div>
+          <textarea id="input" rows="1" data-i18n-placeholder="chat.input_placeholder" placeholder="Message… (/ commands, @ files, Enter to send)" spellcheck="false"></textarea>
+        </div>
+        <div class="context-ring-wrap" id="contextRingWrap" tabindex="0">
+          <svg class="context-ring" viewBox="0 0 24 24" aria-hidden="true">
+            <circle class="context-ring-track" cx="12" cy="12" r="8.5" />
+            <circle class="context-ring-fill" id="contextRingFill" cx="12" cy="12" r="8.5" />
+          </svg>
+          <div class="context-tooltip" id="contextTooltip" role="tooltip">0 / 128K context used</div>
+        </div>
+        <button class="send-btn" id="sendBtn" data-i18n-title="chat.btn.send" title="Send (Enter)">
+          <svg class="icon-send" viewBox="0 0 24 24" aria-hidden="true"><path d="m4 12 15-7-4 15-3.5-6L4 12Z" /></svg>
+          <svg class="icon-stop" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2" /></svg>
+        </button>
+      </footer>
+    </div>
+    <script type="module" src="/src/js/chat.js"></script>
+  </body>
+</html>

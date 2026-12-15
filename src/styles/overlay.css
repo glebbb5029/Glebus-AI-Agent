@@ -1,0 +1,70 @@
+html,
+body.overlay-body {
+  background: transparent !important;
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+  color-scheme: normal;
+}
+
+.stage {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+}
+
+.sprite-anchor {
+  position: absolute;
+  left: var(--pad-side, 48px);
+  top: var(--pad-top, 58px);
+  width: var(--pet-size, 160px);
+  height: var(--pet-size, 160px);
+  /* Клики обрабатывает stage с проверкой pointInHitbox — вся прозрачная область окна
+     должна пропускать события дальше, иначе окно перекрывает приложения под собой
+     на площади в 1.5–2 раза больше картинки. */
+  pointer-events: none;
+}
+
+.sprite-rotate {
+  width: 100%;
+  height: 100%;
+  transform-origin: 50% 15%;
+  will-change: transform;
+}
+
+.sprite-host {
+  width: 100%;
+  height: 100%;
+  display: grid;
+  place-items: center;
+  cursor: grab;
+  touch-action: none;
+  /* pointer-events управляется из overlay.js по текущему хитбоксу:
+     вне видимой картинки клики проходят сквозь окно к приложениям под ним. */
+  pointer-events: none;
+}
+
+.sprite-host.dragging {
+  cursor: grabbing;
+}
+
+.sprite-host img,
+.sprite-host svg {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+  image-rendering: auto;
+  image-rendering: high-quality;
+  -webkit-user-drag: none;
+  user-select: none;
+  pointer-events: none;
+  /* Тень компактная специально: регион окна строится по силуэту + паддинг под тень
+     (12px по бокам, 20px вниз). Большая тень (было 0 18px 24px) требовала бы широкой
+     мёртвой зоны вокруг персонажа. */
+  filter: drop-shadow(0 8px 10px rgba(0, 0, 0, 0.30));
+}

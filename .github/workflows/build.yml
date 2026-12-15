@@ -1,0 +1,95 @@
+name: Build Windows EXE & Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Build GlebusAIAgent.exe (Tauri v2)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Check native core compatibility
+        id: core
+        run: node scripts/core-release.mjs resolve
+
+      - name: Set up Rust toolchain
+        if: steps.core.outputs.reuse != 'true'
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build artifacts
+        if: steps.core.outputs.reuse != 'true'
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri -> target"
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build native core with embedded fallback UI
+        if: steps.core.outputs.reuse != 'true'
+        shell: pwsh
+        env:
+          ARCHIVE: ${{ steps.core.outputs.archive }}
+        run: |
+          npm run tauri build -- --no-bundle
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Compress-Archive -Path src-tauri/target/release/glebus-ai-agent.exe -DestinationPath "dist-app/$env:ARCHIVE"
+
+      - name: Reuse verified native core and rebuild only UI
+        if: steps.core.outputs.reuse == 'true'
+        shell: pwsh
+        env:
+          ARCHIVE: ${{ steps.core.outputs.archive }}
+        run: |
+          Expand-Archive -Path "dist-app/$env:ARCHIVE" -DestinationPath src-tauri/target/release -Force
+          npm run build
+
+      - name: Pack interface
+        run: node scripts/core-release.mjs pack
+
+      - name: Package Windows installers
+        shell: pwsh
+        run: ./installer/Build.ps1
+
+      - name: Store newly built native core in build-cache
+        if: startsWith(github.ref, 'refs/tags/v') && steps.core.outputs.reuse != 'true'
+        run: node scripts/core-release.mjs store
+
+      - name: Upload installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: GlebusAI-Agent-Windows
+          path: |
+            dist-app/GlebusSetup.exe
+            dist-app/GlebusAI-Agent-Offline.exe
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist-app/GlebusSetup.exe
+            dist-app/GlebusAI-Agent-Offline.exe
+          fail_on_unmatched_files: true
+          body: |
+            Скачайте **GlebusSetup.exe**. Этот мастер всегда устанавливает последнюю стабильную версию.
+            Чтобы установить именно эту версию без подключения к сети, выберите **GlebusAI-Agent-Offline.exe**.
+            Перед установкой закройте Glebus AI-Agent через «Выход». Нужны Windows 10/11 x64 и WebView2.
+          generate_release_notes: true

@@ -1,0 +1,501 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Glebus AI-Agent — Hub</title>
+    <link rel="stylesheet" href="/src/styles/base.css" />
+    <link rel="stylesheet" href="/src/styles/hub.css" />
+  </head>
+  <body>
+    <div class="app hub-shell">
+      <nav class="rail rail-fixed" aria-label="Sections">
+        <div class="rail-brand"><img src="/src-tauri/icons/128x128.png" width="38" height="38" alt="" /><strong>Glebus</strong></div>
+        <button class="rail-btn" data-tab="launch" type="button">
+          <span class="rail-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4.5v15l13-7.5-13-7.5Z"/></svg></span><span data-i18n="tab.launch">Launch</span>
+        </button>
+        <button class="rail-btn active" data-tab="agents" type="button">
+          <span class="rail-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.2"/><path d="M3.5 19c.6-3 2.8-4.5 5.5-4.5S13.9 16 14.5 19"/><circle cx="17" cy="9" r="2.4"/><path d="M16.5 14.7c2 .3 3.4 1.7 4 4.3"/></svg></span><span data-i18n="tab.agents">Agents</span>
+        </button>
+        <button class="rail-btn" data-tab="dialogs" type="button">
+          <span class="rail-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5c-1.5 0-3-.4-4.2-1.1L3 20l1.1-5.3A8.5 8.5 0 1 1 21 11.5Z"/><path d="M8.5 10.5h7M8.5 13.5h4.5"/></svg></span><span data-i18n="tab.dialogs">Dialogs</span>
+        </button>
+        <button class="rail-btn" data-tab="editor" type="button">
+          <span class="rail-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5Z"/></svg></span><span data-i18n="tab.editor">Editor</span>
+        </button>
+        <button class="rail-btn" data-tab="appearance" type="button">
+          <span class="rail-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 1 0 0 18c1.4 0 2-.9 2-1.9 0-.8-.6-1.4-.6-2.2 0-1 .8-1.9 2-1.9H17a4 4 0 0 0 4-4c0-4.4-4-8-9-8Z"/><circle cx="7.5" cy="10.5" r="1" fill="currentColor" stroke="none"/><circle cx="12" cy="7.5" r="1" fill="currentColor" stroke="none"/><circle cx="16.5" cy="10.5" r="1" fill="currentColor" stroke="none"/></svg></span><span data-i18n="tab.appearance">Personalization</span>
+        </button>
+        <button class="rail-btn" data-tab="settings" type="button">
+          <span class="rail-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M10 2h4l.6 2.7 2.2 1.2 2.6-.8 2 3.5-2 1.9v3l2 1.9-2 3.5-2.6-.8-2.2 1.2L14 22h-4l-.6-2.7-2.2-1.2-2.6.8-2-3.5 2-1.9v-3l-2-1.9 2-3.5 2.6.8 2.2-1.2Z"/></svg></span>
+          <span data-i18n="tab.settings">Settings</span>
+        </button>
+        <button class="rail-btn" data-tab="support" type="button">
+          <span class="rail-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20.5C7.2 16.6 3.5 13.5 3.5 9.7A4.7 4.7 0 0 1 12 7.2a4.7 4.7 0 0 1 8.5 2.5c0 3.8-3.7 6.9-8.5 10.8Z"/></svg></span><span data-i18n="tab.support">Support project</span>
+        </button>
+        <div class="rail-spacer"></div>
+        <button class="rail-btn danger" id="exitBtn" type="button" data-i18n-title="nav.exit" title="Exit">
+          <span class="rail-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v8"/><path d="M6.3 6.5a7 7 0 1 0 11.4 0"/></svg></span><span data-i18n="nav.exit">Exit</span>
+        </button>
+      </nav>
+
+      <div class="hub-main">
+        <header class="topbar">
+          <div class="topbar-title">
+            <h2 id="tabTitle">Agents</h2>
+            <small id="tabSubtitle" class="muted">Manage agents and their running instances</small>
+          </div>
+          <div class="topbar-actions">
+            <button class="btn primary" id="saveBtn" data-i18n="btn.save">Save</button>
+          </div>
+        </header>
+
+        <section class="tab-panel" data-panel="settings">
+          <section class="card" id="languageCard">
+            <div class="card-head"><h2 data-i18n="settings.lang.title">Interface language</h2></div>
+            <p class="hint" data-i18n="settings.lang.hint">
+              Changes all system labels in the Hub, chat window, and built-in interface instructions. Your own messages and custom system prompt are never modified.
+            </p>
+            <label class="field perm-agent-field">
+              <span data-i18n="settings.lang.label">Language</span>
+              <select id="languageSelect">
+                <option value="en" data-i18n="settings.lang.en">English (default)</option>
+                <option value="ru" data-i18n="settings.lang.ru">Русский (Russian)</option>
+              </select>
+            </label>
+          </section>
+
+          <section class="card">
+            <div class="card-head"><h2>Glebus AI-Agent</h2><span class="pill" id="appVersion" aria-label="Version">—</span></div>
+            <p class="hint" data-i18n="settings.app.hint">Stores settings, chats, images, and agent profiles.</p>
+            <button id="openDataDir" class="btn open-data-dir" type="button" data-i18n="settings.app.open_data">Open data folder</button>
+          </section>
+          <section class="card">
+            <div class="card-head"><h2 data-i18n="settings.uninstall.title">Uninstall application</h2></div>
+            <p class="hint" data-i18n="settings.uninstall.hint">Before uninstalling, you can choose which data to keep.</p>
+            <button id="uninstallBtn" class="btn remove-app" type="button" data-i18n="settings.uninstall.btn">Uninstall Glebus AI-Agent</button>
+          </section>
+
+          <section class="card" id="toolsCard">
+            <div class="card-head"><h2 data-i18n="tools.card.title">Working folder &amp; tool permissions</h2></div>
+            <p class="hint" data-i18n="tools.card.hint">
+              The agent can only access the chosen working folder. Inside any chat window you can pick a separate folder for that dialog. The external_directory policy controls access outside the working folder and combines strictly with each tool's permission (deny &lt; ask &lt; allow). Changes save immediately.
+            </p>
+            <p class="hint" id="toolPermHint" data-i18n="tools.card.partial" hidden>Some agents have unconfigured permissions — defaults are shown.</p>
+            <label class="field perm-agent-field">
+              <span data-i18n="tools.card.agent">Agent</span>
+              <select id="toolPermAgent"></select>
+            </label>
+            <div class="tool-root-box" id="toolRootBox">
+              <div class="tool-root-main">
+                <div class="tool-perm-name" data-i18n="tools.root.title">Default working directory</div>
+                <small class="tool-perm-hint" data-i18n="tools.root.hint">Used in all dialogs of this agent unless a dialog picks its own folder.</small>
+                <div class="tool-root-path" id="toolRootPath" title="">Not selected</div>
+              </div>
+              <div class="tool-root-actions">
+                <button class="btn mini primary" id="pickToolRootBtn" type="button" data-i18n="btn.choose_folder">Choose folder</button>
+                <button class="btn mini ghost" id="clearToolRootBtn" type="button" data-i18n="btn.reset" disabled>Reset</button>
+              </div>
+            </div>
+            <div class="tool-perm-rows" id="toolPermRows"></div>
+          </section>
+
+          <section class="card" id="allowlistCard">
+            <div class="card-head"><h2 data-i18n="allowlist.title">Command allowlist</h2></div>
+            <p class="hint" data-i18n="allowlist.hint">
+              The Run command tool executes only programs from this list: absolute EXE path and argument template. Everything else is blocked. Separate arguments with spaces, use "*" as a trailing wildcard, or quotes for spaces.
+            </p>
+            <div class="allowlist-rows" id="allowlistRows"></div>
+            <div class="emotion-add allowlist-add">
+              <input id="newAllowExe" type="text" spellcheck="false" placeholder="C:\Program Files\Git\bin\git.exe" />
+              <input id="newAllowArgs" type="text" spellcheck="false" data-i18n-placeholder="allowlist.args_placeholder" placeholder="argument template, e.g. status *" />
+              <button class="btn mini" id="addAllowBtn" type="button" data-i18n="btn.add">Add</button>
+            </div>
+            <p class="hint allowlist-error" id="allowlistError" role="alert" hidden></p>
+          </section>
+        </section>
+
+        <!-- Support tab -->
+        <section class="tab-panel" data-panel="support">
+          <section class="card">
+            <div class="card-head"><h2 data-i18n="support.title">Support development</h2></div>
+            <p class="hint" data-i18n="support.hint">
+              Glebus AI-Agent has no in-app payments. To support development, send to any address below. Click copies the address to clipboard.
+            </p>
+            <div class="support-grid" id="supportWallets"></div>
+          </section>
+        </section>
+
+        <!-- Agents tab -->
+        <section class="tab-panel active" data-panel="agents">
+          <section class="card">
+            <div class="card-head">
+              <h2 data-i18n="agents.title">Agents</h2>
+              <span class="pill" id="agentsCount">0</span>
+            </div>
+            <p class="hint" data-i18n="agents.hint">Each agent has its own chat and dialog history. A green dot means the agent is running.</p>
+            <div class="emotion-add" style="margin-top:12px">
+              <input id="newAgentName" type="text" maxlength="48" data-i18n-placeholder="agents.new_placeholder" placeholder="New agent name, e.g. Neuro" spellcheck="false" />
+              <button class="btn mini" id="addAgentBtn" type="button" data-i18n="agents.create_btn">Create agent</button>
+            </div>
+            <div class="agents-list" id="agentsList"></div>
+          </section>
+          <section class="card session-card">
+            <div class="card-head">
+              <h2 data-i18n="session.title">Session</h2>
+              <button class="btn mini ghost" id="sessionReset" data-i18n="btn.reset">Reset</button>
+            </div>
+            <div class="stat-grid">
+              <div class="stat"><span data-i18n="session.in">Input</span><strong id="sessionIn">0</strong></div>
+              <div class="stat"><span data-i18n="session.out">Output</span><strong id="sessionOut">0</strong></div>
+              <div class="stat wide"><span data-i18n="session.cost">Cost</span><strong id="sessionCost">$0.0000</strong></div>
+            </div>
+          </section>
+        </section>
+
+        <!-- Launch tab -->
+        <section class="tab-panel" data-panel="launch">
+          <section class="card">
+            <div class="card-head"><h2 data-i18n="launch.title">Launch agent</h2></div>
+            <p class="hint" data-i18n="launch.hint">Choose "Continue history" to resume the last dialog with the agent.</p>
+            <div class="launch-row">
+              <label class="field grow">
+                <span data-i18n="tools.card.agent">Agent</span>
+                <select id="launchAgentSelect"></select>
+              </label>
+              <label class="field">
+                <span data-i18n="launch.mode">Chat mode</span>
+                <select id="launchChatMode">
+                  <option value="continue" data-i18n="launch.mode_continue">Continue history (resume last dialog)</option>
+                  <option value="fresh" data-i18n="launch.mode_fresh">New dialog</option>
+                </select>
+              </label>
+            </div>
+            <div class="launch-actions">
+              <button class="btn primary" id="launchAgentBtn" data-i18n="launch.btn">Launch</button>
+              <button class="btn" id="launchAllBtn" data-i18n="launch.all_btn">Launch all</button>
+            </div>
+            <div class="running-box">
+              <h3 data-i18n="launch.running_title">Currently running</h3>
+              <div id="runningList" class="running-list"><span class="muted" data-i18n="launch.none_running">No agents running</span></div>
+            </div>
+          </section>
+        </section>
+
+        <!-- Dialogs tab -->
+        <section class="tab-panel" data-panel="dialogs">
+          <section class="card">
+            <div class="card-head">
+              <h2 data-i18n="dialogs.title">Dialogs &amp; statistics</h2>
+              <div class="head-actions">
+                <select id="dialogsAgentFilter"></select>
+                <button class="btn mini ghost" id="refreshDialogsBtn" data-i18n="btn.refresh">Refresh</button>
+              </div>
+            </div>
+            <div class="stat-grid dialogs-stats">
+              <div class="stat"><span data-i18n="dialogs.total">Dialogs</span><strong id="dlgTotalChats">0</strong></div>
+              <div class="stat"><span data-i18n="dialogs.messages">Messages</span><strong id="dlgTotalMessages">0</strong></div>
+              <div class="stat"><span data-i18n="dialogs.tokens">Tokens (in / out)</span><strong id="dlgTotalTokens">0 / 0</strong></div>
+              <div class="stat"><span data-i18n="dialogs.cost">Dialogs cost</span><strong id="dlgTotalCost">$0.0000</strong></div>
+            </div>
+            <div class="dialogs-list" id="dialogsList"></div>
+          </section>
+        </section>
+
+        <!-- Agent Editor tab -->
+        <section class="tab-panel" data-panel="editor">
+          <div class="editor-layout">
+            <aside class="editor-side">
+              <section class="card preview-card">
+                <div class="card-head">
+                  <h2 data-i18n="editor.preview">Live preview</h2>
+                  <span class="muted" id="sizeValue">160 px</span>
+                </div>
+                <div class="preview-stage" id="previewStage">
+                  <div class="checker"></div>
+                  <div class="size-preview" id="sizePreviewHost"></div>
+                </div>
+                <div class="range-row">
+                  <label for="sizeSlider" data-i18n="editor.size">Agent size</label>
+                  <input id="sizeSlider" type="range" min="80" max="350" step="1" value="160" />
+                  <div class="range-scale"><span>80</span><span>350</span></div>
+                </div>
+              </section>
+              <section class="card">
+                <div class="card-head"><h2 data-i18n="editor.current_agent">Editing agent</h2></div>
+                <label class="field">
+                  <span data-i18n="tools.card.agent">Agent</span>
+                  <select id="editorAgentSelect"></select>
+                </label>
+                <label class="field" style="margin-top:10px">
+                  <span data-i18n="editor.agent_name">Agent name</span>
+                  <input id="editorAgentName" type="text" maxlength="48" spellcheck="false" />
+                </label>
+                <div class="editor-name-actions">
+                  <button class="btn mini" id="renameAgentBtn" type="button" data-i18n="btn.rename">Rename</button>
+                  <button class="btn mini danger-icon" id="deleteAgentBtn" type="button" data-i18n="editor.delete_agent">Delete agent</button>
+                </div>
+                <p class="hint" data-i18n="editor.name_hint">Shown instead of "Glebus" in the agent chat, system tray, and running list.</p>
+                <div class="field" style="margin-top:12px">
+                  <span data-i18n="editor.workdir_label">Working directory (default)</span>
+                  <div class="tool-root-path compact" id="editorToolRootPath" title="">Not selected</div>
+                  <div class="editor-name-actions" style="margin-top:6px">
+                    <button class="btn mini" id="editorPickToolRootBtn" type="button" data-i18n="btn.choose_folder">Choose folder</button>
+                    <button class="btn mini ghost" id="editorClearToolRootBtn" type="button" data-i18n="btn.reset" disabled>Reset</button>
+                  </div>
+                </div>
+              </section>
+            </aside>
+
+            <section class="content">
+              <section class="card" id="apiCard">
+                <div class="card-head"><h2 data-i18n="editor.api.title">API connection</h2></div>
+                <div class="grid two">
+                  <label class="field">
+                    <span>Base URL</span>
+                    <input id="baseUrl" type="text" placeholder="https://api.openai.com/v1" spellcheck="false" />
+                  </label>
+                  <label class="field">
+                    <span>API Key</span>
+                    <div class="input-with-btn">
+                      <input id="apiKey" type="password" placeholder="sk-... or env:OPENAI_API_KEY" spellcheck="false" />
+                      <button class="btn mini ghost" id="toggleKey" type="button" data-i18n="btn.show">Show</button>
+                    </div>
+                    <small id="keyHint">Secret keys are not written to config.json. Use <code>env:NAME</code> for persistent keys.</small>
+                  </label>
+                  <label class="field">
+                    <span data-i18n="editor.api.model">Model</span>
+                    <div class="input-with-btn">
+                      <select id="modelSelect"></select>
+                      <button class="btn mini ghost" id="removeModelBtn" type="button" data-i18n="btn.remove">Remove</button>
+                    </div>
+                  </label>
+                  <label class="field">
+                    <span data-i18n="editor.api.add_model">Add model</span>
+                    <div class="input-with-btn">
+                      <input id="newModel" type="text" data-i18n-placeholder="editor.api.add_model_ph" placeholder="e.g. deepseek-chat" spellcheck="false" />
+                      <button class="btn mini" id="addModelBtn" type="button" data-i18n="btn.add">Add</button>
+                    </div>
+                  </label>
+                  <label class="field">
+                    <span data-i18n="editor.api.effort">Reasoning effort</span>
+                    <div class="input-with-btn">
+                      <select id="reasoningEffort"></select>
+                      <button class="btn mini ghost" id="probeEffortsBtn" type="button" data-i18n="editor.api.probe_efforts">Probe</button>
+                    </div>
+                  </label>
+                  <label class="field">
+                    <span data-i18n="editor.api.efforts_list">Available effort levels</span>
+                    <input id="supportedEfforts" type="text" data-i18n-placeholder="editor.api.efforts_list_ph" placeholder="low, medium, high" spellcheck="false" />
+                    <small data-i18n="editor.api.efforts_hint">Click Probe to test which values your API accepts, or enter comma-separated levels manually.</small>
+                  </label>
+                  <label class="field">
+                    <span data-i18n="editor.api.context_window">Context window (tokens)</span>
+                    <input id="contextWindow" type="number" min="4096" max="2000000" step="1024" value="128000" />
+                  </label>
+                  <div class="field">
+                    <span data-i18n="editor.api.price">Price per 1M tokens ($)</span>
+                    <div class="inline-two">
+                      <label class="subfield"><small data-i18n="editor.api.in_price">Input</small><input id="inPrice" type="number" min="0" step="0.01" value="0.15" /></label>
+                      <label class="subfield"><small data-i18n="editor.api.out_price">Output</small><input id="outPrice" type="number" min="0" step="0.01" value="0.60" /></label>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              <section class="card" id="characterCard">
+                <div class="card-head"><h2 data-i18n="editor.character.title">Agent &amp; images</h2></div>
+                <div class="emotion-grid" id="emotionGrid"></div>
+                <div class="emotion-add">
+                  <input id="newEmotionName" type="text" maxlength="32" data-i18n-placeholder="editor.character.new_emotion_ph" placeholder="New emotion name, e.g. Sad" spellcheck="false" />
+                  <button class="btn mini" id="addEmotionBtn" type="button" data-i18n="editor.character.add_emotion">Add emotion</button>
+                </div>
+
+                <div class="bg-editor">
+                  <div class="bg-preview-wrap">
+                    <div class="card-head small">
+                      <h3 data-i18n="editor.bg.title">Background removal</h3>
+                      <button class="btn mini ghost" id="applyBgBtn" data-i18n="editor.bg.apply">Apply to image</button>
+                    </div>
+                    <div class="bg-preview" id="bgPreviewHost">
+                      <div class="checker"></div>
+                      <canvas id="bgCanvas" width="260" height="260"></canvas>
+                      <img id="bgImage" alt="" hidden />
+                      <div class="bg-mascot" id="bgMascot"></div>
+                    </div>
+                    <p class="hint" id="bgPreviewHint" data-i18n="editor.bg.hint">Select an emotion image to configure background removal.</p>
+                  </div>
+
+                  <div class="bg-controls">
+                    <label class="field">
+                      <span data-i18n="editor.bg.mode">Background mode</span>
+                      <select id="bgMode">
+                        <option value="auto" data-i18n="editor.bg.mode_auto">Auto (remove opaque background only)</option>
+                        <option value="none" data-i18n="editor.bg.mode_none">Keep background</option>
+                        <option value="manual" data-i18n="editor.bg.mode_manual">Eyedropper + edge band</option>
+                      </select>
+                    </label>
+                    <div class="field">
+                      <span data-i18n="editor.bg.color">Background color / eyedropper</span>
+                      <div class="color-row">
+                        <input id="bgColor" type="color" value="#ffffff" />
+                        <code id="bgColorHex">#FFFFFF</code>
+                        <button class="btn mini ghost" id="pipetteBtn" type="button" data-i18n="editor.bg.pipette_off">Eyedropper: off</button>
+                      </div>
+                    </div>
+                    <label class="field">
+                      <span><span data-i18n="editor.bg.tolerance">Color tolerance:</span> <b id="bgToleranceValue">24</b></span>
+                      <input id="bgTolerance" type="range" min="5" max="100" step="1" value="24" />
+                    </label>
+                    <label class="field">
+                      <span><span data-i18n="editor.bg.band">Edge band:</span> <b id="bgBandValue">30</b>%</span>
+                      <input id="bgBand" type="range" min="0" max="100" step="1" value="30" />
+                    </label>
+
+                    <div class="hitbox-editor">
+                      <div class="card-head small" style="margin-bottom:8px">
+                        <h3 data-i18n="editor.hitbox.title">Hitbox (crop)</h3>
+                        <span class="pill" id="hitboxState" data-i18n="editor.hitbox.auto">auto</span>
+                      </div>
+                      <p class="hint" style="margin-bottom:8px" data-i18n="editor.hitbox.hint">
+                        By default hitbox follows opaque pixels. Drag the green frame corners or sliders to adjust.
+                      </p>
+                      <div class="hitbox-modes">
+                        <label class="check-row compact">
+                          <input id="hitboxApplyAll" type="checkbox" />
+                          <span data-i18n="editor.hitbox.apply_all">For all emotions of this agent</span>
+                        </label>
+                        <div class="hitbox-actions">
+                          <button class="btn mini ghost" id="hitboxAutoBtn" type="button" data-i18n="editor.hitbox.auto_btn">Auto (alpha)</button>
+                          <button class="btn mini ghost" id="hitboxResetBtn" type="button" data-i18n="editor.hitbox.reset_btn">Reset crop</button>
+                        </div>
+                      </div>
+                      <div class="hitbox-sliders">
+                        <label class="field"><span><span data-i18n="editor.hitbox.left">Left:</span> <b id="hitboxLeftValue">0</b>%</span><input id="hitboxLeft" type="range" min="0" max="90" step="1" value="0" /></label>
+                        <label class="field"><span><span data-i18n="editor.hitbox.right">Right:</span> <b id="hitboxRightValue">0</b>%</span><input id="hitboxRight" type="range" min="0" max="90" step="1" value="0" /></label>
+                        <label class="field"><span><span data-i18n="editor.hitbox.top">Top:</span> <b id="hitboxTopValue">0</b>%</span><input id="hitboxTop" type="range" min="0" max="90" step="1" value="0" /></label>
+                        <label class="field"><span><span data-i18n="editor.hitbox.bottom">Bottom:</span> <b id="hitboxBottomValue">0</b>%</span><input id="hitboxBottom" type="range" min="0" max="90" step="1" value="0" /></label>
+                      </div>
+                      <p class="hint" id="hitboxHint"></p>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              <section class="card" id="personaCard">
+                <div class="card-head">
+                  <h2 data-i18n="editor.persona.title">Persona</h2>
+                </div>
+                <label class="field">
+                  <span data-i18n="editor.persona.prompt">System prompt</span>
+                  <textarea id="systemPrompt" rows="5" spellcheck="false"></textarea>
+                </label>
+              </section>
+            </section>
+          </div>
+        </section>
+
+        <!-- Personalization tab -->
+        <section class="tab-panel" data-panel="appearance">
+          <section class="card">
+            <div class="card-head"><h2 data-i18n="appearance.theme.title">Hub &amp; chat theme</h2></div>
+            <div class="appearance-grid">
+              <label class="field">
+                <span data-i18n="appearance.preset">Preset</span>
+                <select id="appearancePreset">
+                  <option value="metal" data-i18n="appearance.preset.metal">Soft Metal</option>
+                  <option value="ocean" data-i18n="appearance.preset.ocean">Ocean</option>
+                  <option value="sunset" data-i18n="appearance.preset.sunset">Sunset</option>
+                  <option value="forest" data-i18n="appearance.preset.forest">Forest</option>
+                  <option value="graphite" data-i18n="appearance.preset.graphite">Graphite</option>
+                  <option value="custom" data-i18n="appearance.preset.custom">Custom theme</option>
+                </select>
+              </label>
+              <div class="appearance-colors">
+                <label class="field"><span data-i18n="appearance.accent">Accent</span><div class="color-row"><input type="color" id="appearanceAccent" /><code id="appearanceAccentHex"></code></div></label>
+                <label class="field"><span data-i18n="appearance.bg">Hub background</span><div class="color-row"><input type="color" id="appearanceBg" /><code id="appearanceBgHex"></code></div></label>
+                <label class="field"><span data-i18n="appearance.panel">Panels</span><div class="color-row"><input type="color" id="appearancePanel" /><code id="appearancePanelHex"></code></div></label>
+                <label class="field"><span data-i18n="appearance.text">Text</span><div class="color-row"><input type="color" id="appearanceText" /><code id="appearanceTextHex"></code></div></label>
+                <label class="field"><span data-i18n="appearance.chat_bg">Chat background</span><div class="color-row"><input type="color" id="appearanceChatBg" /><code id="appearanceChatBgHex"></code></div></label>
+                <label class="field"><span data-i18n="appearance.chat_user">My messages</span><div class="color-row"><input type="color" id="appearanceChatUser" /><code id="appearanceChatUserHex"></code></div></label>
+                <label class="field"><span data-i18n="appearance.chat_assistant">Agent messages</span><div class="color-row"><input type="color" id="appearanceChatAssistant" /><code id="appearanceChatAssistantHex"></code></div></label>
+              </div>
+            </div>
+          </section>
+
+          <section class="card">
+            <div class="card-head"><h2 data-i18n="appearance.layout.title">Layout &amp; sizes</h2></div>
+            <div class="grid two">
+              <label class="field">
+                <span data-i18n="appearance.chat_pos">Chat relative to agent</span>
+                <select id="appearanceChatPos">
+                  <option value="top" data-i18n="appearance.side.top">Top</option>
+                  <option value="bottom" data-i18n="appearance.side.bottom">Bottom</option>
+                  <option value="left" data-i18n="appearance.side.left">Left</option>
+                  <option value="right" data-i18n="appearance.side.right">Right</option>
+                </select>
+              </label>
+              <label class="field">
+                <span data-i18n="appearance.thought_pos">Thinking indicator side</span>
+                <select id="appearanceThoughtPos">
+                  <option value="top" data-i18n="appearance.side.top">Top</option>
+                  <option value="bottom" data-i18n="appearance.side.bottom">Bottom</option>
+                  <option value="left" data-i18n="appearance.side.left">Left</option>
+                  <option value="right" data-i18n="appearance.side.right">Right</option>
+                </select>
+                <small data-i18n="appearance.thought_hint">The thinking indicator appears on this side of the agent.</small>
+              </label>
+              <label class="field"><span><span data-i18n="appearance.chat_width">Chat width:</span> <b id="appearanceChatWidthValue">404</b> px</span><input id="appearanceChatWidth" type="range" min="320" max="960" step="2" /></label>
+              <label class="field"><span><span data-i18n="appearance.chat_height">Chat height:</span> <b id="appearanceChatHeightValue">516</b> px</span><input id="appearanceChatHeight" type="range" min="380" max="960" step="2" /></label>
+              <label class="field"><span><span data-i18n="appearance.font_size">UI font size:</span> <b id="appearanceFontSizeValue">14</b> px</span><input id="appearanceFontSize" type="range" min="12" max="18" step="1" /></label>
+              <label class="field"><span><span data-i18n="appearance.radius">Panel corner radius:</span> <b id="appearanceRadiusValue">16</b> px</span><input id="appearanceRadius" type="range" min="4" max="28" step="1" /></label>
+            </div>
+            <div class="appearance-preview">
+              <div class="appearance-stage" id="appearanceStage" data-chat-pos="top">
+                <div class="mini-chat" id="appearancePreview">
+                  <div class="mini-chat-head">
+                    <span class="dot"></span>
+                    <strong>Glebus</strong>
+                    <small id="appearancePreviewSize">404 × 516 px</small>
+                  </div>
+                  <div class="mini-chat-body">
+                    <div class="mini-bubble user" data-i18n="appearance.preview_hello">Hi! How are you?</div>
+                    <div class="mini-bubble assistant" data-i18n="appearance.preview_reply">Great! How can I help?</div>
+                  </div>
+                  <div class="mini-composer" data-i18n="appearance.preview_composer">Write a message…</div>
+                </div>
+                <div class="preview-agent" id="appearancePreviewAgent">
+                  <span class="preview-agent-dot"></span>
+                  <span data-i18n="appearance.preview_agent">Agent</span>
+                </div>
+              </div>
+              <p class="hint" data-i18n="appearance.preview_hint">
+                Preview updates live in real time and scales to match your chat dimensions. Open chat windows resize immediately and can also be dragged by their edges.
+              </p>
+            </div>
+          </section>
+        </section>
+      </div>
+    </div>
+
+    <dialog class="modal-card uninstall-dialog" id="uninstallDialog" aria-labelledby="uninstallTitle">
+      <h3 id="uninstallTitle" data-i18n="settings.uninstall.confirm_title">Uninstall Glebus AI-Agent?</h3>
+      <p data-i18n="settings.uninstall.confirm_text">The application will close. Choose what to do with your data.</p>
+      <label><input type="radio" name="uninstallMode" id="keepData" checked />
+        <span><b data-i18n="settings.uninstall.keep">Keep chats and agents</b><small data-i18n="settings.uninstall.keep_hint">History, profiles, images, and settings will remain available if reinstalled.</small></span>
+      </label>
+      <label><input type="radio" name="uninstallMode" id="removeData" />
+        <span><b data-i18n="settings.uninstall.purge">Delete all data</b><small data-i18n="settings.uninstall.purge_hint">Chats, agents, images, and settings will be permanently deleted.</small></span>
+      </label>
+      <p role="alert" id="uninstallError" hidden></p>
+      <div class="modal-actions">
+        <button class="btn ghost" id="cancelUninstall" type="button" autofocus data-i18n="btn.cancel">Cancel</button>
+        <button class="btn remove-app" id="confirmUninstall" type="button" data-i18n="settings.uninstall.confirm_btn">Uninstall application</button>
+      </div>
+    </dialog>
+
+    <div class="toast" id="toast" hidden></div>
+
+    <script type="module" src="/src/js/hub.js"></script>
+  </body>
+</html>
