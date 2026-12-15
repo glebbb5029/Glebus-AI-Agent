@@ -1,0 +1,80 @@
+name: Refresh offline installer for existing v2.0.0
+on:
+  push:
+    branches: [codex/refresh-offline-885176134]
+permissions:
+  contents: read
+jobs:
+  compile:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ac0488de46df77f521af24dd6034d43bcbb67889
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri -> target"
+      - run: npm ci
+      - run: npm test
+      - run: npm run tauri build -- --no-bundle
+      - run: node scripts/core-release.mjs pack
+      - shell: pwsh
+        run: |
+          Copy-Item src-tauri/target/release/glebus-ai-agent.exe dist-app/GlebusAIAgent.exe
+          $nsis = 'C:\Program Files (x86)\NSIS\makensis.exe'
+          if (!(Test-Path $nsis)) { choco install nsis --yes --no-progress }
+          & $nsis /INPUTCHARSET UTF8 /DVERSION=2.0.0 installer/Package.nsi
+          if ($LASTEXITCODE) { throw 'NSIS failed' }
+          7z t dist-app/GlebusAI-Agent-Offline.exe
+          if ($LASTEXITCODE) { throw 'Archive test failed' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: offline
+          path: dist-app/GlebusAI-Agent-Offline.exe
+          if-no-files-found: error
+  replace:
+    needs: compile
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: offline
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const repo = context.repo
+            const api = github.rest.repos
+            const name = 'GlebusAI-Agent-Offline.exe'
+            const data = require('fs').readFileSync(name)
+            const digest = 'sha256:' + require('crypto').createHash('sha256').update(data).digest('hex')
+            const latest = async () => (await api.getLatestRelease(repo)).data
+            const release = await latest()
+            const old = release.assets.find(a => a.name === name)
+            if (release.tag_name !== 'v2.0.0' || old?.id !== 885176134 || release.immutable) throw Error('Release changed')
+            if (data.length < 1000000 || data.toString('ascii', 0, 2) !== 'MZ' || digest === old.digest) throw Error('Invalid replacement')
+            const upload = await api.uploadReleaseAsset({...repo, release_id: release.id, name: 'offline-candidate.bin', data})
+            const next = upload.data
+            if (next.digest !== digest || next.size !== data.length) {
+              await api.deleteReleaseAsset({...repo, asset_id: next.id})
+              throw Error('Checksum mismatch')
+            }
+            const rename = (asset_id, name) => api.updateReleaseAsset({...repo, asset_id, name})
+            await rename(old.id, 'offline-backup.bin')
+            try {
+              await rename(next.id, name)
+              const verified = await api.getReleaseAsset({...repo, asset_id: next.id})
+              if (verified.data.name !== name || verified.data.digest !== digest) throw Error('Verification failed')
+            } catch (error) {
+              await rename(next.id, 'offline-candidate.bin')
+              await rename(old.id, name)
+              throw error
+            }
+            await api.deleteReleaseAsset({...repo, asset_id: old.id})
+            core.info(digest)
